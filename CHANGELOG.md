@@ -21,6 +21,14 @@ Replayed on jupiter's transcript up to its 2026-10-06 rerank, it names all 26 id
 including the parked CUR-2729 it called red and the three finished tickets it listed as open work.
 Only lines after the boundary are decoded: 1.1 s on a 288k-line transcript, down from 7.6 s.
 
+## Merge upstream's auto-rewrite removal into the Jira branch — 2026-10-06
+
+Upstream dropped auto-rewrite and `internal/autorewrite`; this branch had kept it Linear-only and
+added `taggedRewrite`, `tryAutoRewrite` and the evidence-token guard around it. All of that goes
+with it. `pendingLabel` takes the branch's `body.Kind`, since a Jira call judges several fields.
+The two `TestMain`s are folded into upstream's `testmain_test.go`; the closed-port Anthropic
+endpoint the branch's copy set is dropped, since nothing makes a model call now.
+
 ## A denied write holds the turn until it's rewritten or dropped — 2026-10-06
 
 `ticketvoice stop` is a new `Stop` hook. Auto-rewrite (2026-09-05) existed because an agent
@@ -41,6 +49,20 @@ what the text claimed and 25 now say something false or the opposite (CUR-1957: 
 tried the same night, still leaves an agent free to resend it unread. `ANTHROPIC_API_KEY`,
 `TICKETVOICE_REWRITE_MODEL`, `TICKETVOICE_ANTHROPIC_ENDPOINT` and `TICKETVOICE_NO_AUTOREWRITE` are
 no longer read.
+
+## Merge upstream v0.5.5 into the Jira branch — 2026-10-01
+
+Upstream's auto-rewrite and linear-strict were written against one prose field per call; this
+branch extracts a list of them, so a Jira create carries a summary and a body. Where the two met:
+
+- Auto-rewrite stays Linear-only, the scope upstream gave it. A Linear call carries one field, so
+  it is fed the body field; extending it to Jira is left for later.
+- `budgetgate.Evaluate` stays diagnostic-only, with shape advice appended by callers from
+  `Advice`. Upstream's `EvaluateWith` keeps its guidance argument for linear-strict's sections and
+  appends it only when non-empty, so a whole body is not handed the four-slot template twice.
+- The already-tagged test moves to upstream's rune comparison inside `tagField`, so a Jira body
+  opening "🤖" on its own line is not tagged a second time.
+- The README matcher takes upstream's any-server `mcp__.*__` form with the Jira methods added.
 
 ## A raw `gh` write is denied and pointed at gh-write — 2026-09-29
 
@@ -122,6 +144,22 @@ its own writes. `set_status` carries no new text and is left alone.
   carry exactly the original's SHAs, ticket ids, PR numbers, URLs and file paths, or it is dropped
   and the ordinary deny runs. A stored rewrite is disclosed with the text that was stored.
 
+## Jira meets the impact line, citations, and retry escalation — 2026-09-08
+
+Merging upstream v0.3.1 into the Jira branch made two decisions the merge could not dodge. Both
+follow the kind a field already carries rather than the tracker it came from:
+
+- The impact line and ground-truth citations run on whatever `extractProse` returns as the body —
+  the last field, since a Jira create or edit appends title before body. A Jira `description` is an
+  "issue description" the same way a Linear one is, so it now needs an `Impact:` line too. The
+  summary never reaches either check, matching the boundary `siblingStdin` already draws.
+- The retry sequence's anchor reads Jira's `issueIdOrKey` alongside Linear's `id`/`issueId`, so two
+  Jira edits on different tickets in one session never share a counter — the bug upstream fixed for
+  Linear would otherwise have reappeared on the third tracker. A fresh Jira create has no key yet
+  and stays in the shared bucket, the same boundary as a fresh Linear issue.
+
+The sibling forward keeps its Jira bridge inside upstream's new goroutine group: a summary-only call
+still skips both subprocesses, and the citation check runs on the body regardless.
 ## Auto-rewrite flagged Linear writes instead of denying them — 2026-09-05
 
 `FEEDBACK.md` (2026-09-04) named a real gap in the deny-and-retry design: the reason is supposed to
@@ -274,6 +312,38 @@ anchor — a Linear `id`/`issueId`, or a gh-write target number parsed off the B
 different tickets never share one sequence. A fresh create has no id yet on either surface, so it
 stays in the shared, unprotected bucket the fix can't reach — the same boundary plancheck has for a
 plan with nothing yet to hash.
+## Jira, as a third tracker — 2026-08-31
+
+The Atlassian MCP's four prose-carrying write tools — `createJiraIssue`, `editJiraIssue`,
+`addCommentToJiraIssue`, `addWorklogToJiraIssue` — now gate the same way Linear's do. What made this
+more than a matcher line is that Jira's field names miss both siblings entirely: basanite reads a
+flat `file_path`/`content`/`new_string`/`body`/`description` input, which has no case for
+`commentBody` and cannot reach a level into `editJiraIssue`'s `fields.description`. Adding the Jira
+tools to basanite's own matcher would fire it and find nothing. So the hook's forward is the only
+path by which Jira prose reaches either binary, and it sends the body through
+`budgetgate.LinearPayload` — the bridge gh-write already used — rather than the raw stdin.
+
+A Jira create and edit each carry a title and a body, which is why extraction now returns a slice of
+fields rather than the one field a Linear write ever has. Both are checked before anything is
+reported, so a call over on both is denied once carrying both counts instead of making Claude find
+the second on a retry. The summary has its own budget at 20 words, measured rather than chosen:
+across 100 consecutively filed issues, length ran p50 11, p90 16, max 28, and a cap at the p90 would
+have denied six of that hundred, four of which read as correctly sized. Its denial reason is its own
+too — the count and the cap, nothing else. Told to fill the four-slot body template, Claude puts
+markdown headers in a Jira title.
+
+Every Jira prose field is typed `json.RawMessage`, not `string`, because the schema accepts either a
+Markdown string or an ADF document object under `contentFormat`. Typed as a string, one ADF body
+would fail the unmarshal for the whole call and take the summary check down with it. An ADF field
+falls through as nothing to check, the same call this repo already makes on a Linear patch op list.
+
+Consequence: `TICKETVOICE_MAX_SUMMARY_WORDS` is a second override, deliberately not riding on
+`TICKETVOICE_MAX_WORDS` — giving a body room should not silently buy a 40-word title. The summary is
+not forwarded to the siblings, matching Linear, whose title never is: cope scores paragraph
+structure, which a one-line title standing in for a paragraph would skew. A create carrying only a
+summary therefore reaches neither sibling and spawns no subprocess. The agent tag goes on the body
+and never the summary, and on an edit that means `fields.description`, nested — a full description
+replacement is a fresh post into a field, not a patch.
 
 ## Deny instead of ask on a flagged or over-budget write — 2026-08-29
 

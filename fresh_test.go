@@ -12,21 +12,21 @@ import (
 
 // Transcript lines in the shape Claude Code writes them.
 func tUser(text string) string {
-	return `{"type":"user","message":{"role":"user","content":` + jsonString(text) + `}}`
+	return `{"type":"user","message":{"role":"user","content":` + jsonQuote(text) + `}}`
 }
 func tAssistantText(text string) string {
-	return `{"type":"assistant","message":{"content":[{"type":"text","text":` + jsonString(text) + `}]}}`
+	return `{"type":"assistant","message":{"content":[{"type":"text","text":` + jsonQuote(text) + `}]}}`
 }
 func tToolUse(id, name, input string) string {
 	return `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"` + id + `","name":"` + name + `","input":` + input + `}]}}`
 }
 func tToolResult(id, text string) string {
-	return `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","content":[{"type":"text","text":` + jsonString(text) + `}]}]}}`
+	return `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","content":[{"type":"text","text":` + jsonQuote(text) + `}]}]}}`
 }
 
 const tCompact = `{"type":"system","subtype":"compact_boundary"}`
 
-func jsonString(s string) string {
+func jsonQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
