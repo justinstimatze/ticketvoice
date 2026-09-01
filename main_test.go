@@ -916,6 +916,75 @@ func TestRunHookDoesNotForwardASummaryToSiblings(t *testing.T) {
 	}
 }
 
+// The failure this shipped to fix, at the hook boundary rather than in the package: a denied comment
+// carries the count and stops, while a denied issue description still gets the four-slot template.
+func TestRunHookDeniedCommentCarriesNoShapeTemplate(t *testing.T) {
+	clean(t)
+	raw := []byte(`{"tool_name":"mcp__atlassian__addCommentToJiraIssue","tool_input":{"cloudId":"c",` +
+		`"issueIdOrKey":"SRE-1","commentBody":"` + words(300) + `"}}`)
+	out := runHookWithInput(raw)
+	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
+		t.Fatalf("want deny, got %+v", out)
+	}
+	reason := out.HookSpecificOutput.PermissionDecisionReason
+	if strings.Contains(reason, "Four slots") {
+		t.Fatalf("a comment must not be told to become a defect report: %q", reason)
+	}
+	if !strings.Contains(reason, "300 words") {
+		t.Fatalf("the count is the part that is never wrong: %q", reason)
+	}
+}
+
+func TestRunHookDeniedIssueStillCarriesTheTemplate(t *testing.T) {
+	clean(t)
+	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c",` +
+		`"projectKey":"SRE","summary":"short enough title","description":"` + words(300) + `"}}`)
+	out := runHookWithInput(raw)
+	if out == nil || !strings.Contains(out.HookSpecificOutput.PermissionDecisionReason, "Four slots") {
+		t.Fatalf("an issue description keeps the template: %+v", out)
+	}
+}
+
+// A summary over its own cap while the body is fine: the denial names the summary and nothing about
+// body structure, since advice comes from the field that is actually over.
+func TestRunHookOverSummaryUnderBodyCarriesNoBodyAdvice(t *testing.T) {
+	clean(t)
+	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c",` +
+		`"projectKey":"SRE","summary":"` + words(30) + `","description":"a short body"}}`)
+	out := runHookWithInput(raw)
+	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
+		t.Fatalf("want deny, got %+v", out)
+	}
+	reason := out.HookSpecificOutput.PermissionDecisionReason
+	if !strings.Contains(reason, "This summary is 30 words") || strings.Contains(reason, "Four slots") {
+		t.Fatalf("want the summary count alone, got %q", reason)
+	}
+}
+
+// The per-class overrides reaching the hook: 300/160 pass a 300-word description and still deny a
+// 200-word comment, which one shared TICKETVOICE_MAX_WORDS cannot express.
+func TestRunHookPerClassBudgetOverrides(t *testing.T) {
+	clean(t)
+	t.Setenv("TICKETVOICE_MAX_ISSUE_WORDS", "300")
+	t.Setenv("TICKETVOICE_MAX_COMMENT_WORDS", "160")
+
+	desc := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c",` +
+		`"projectKey":"SRE","summary":"short title","description":"` + cleanIssueBody(296) + `"}}`) // 300 words once the impact line is counted
+	if out := runHookWithInput(desc); out == nil || out.HookSpecificOutput.PermissionDecision != "allow" {
+		t.Fatalf("300 words against a 300-word issue budget must pass, got %+v", out)
+	}
+
+	cmt := []byte(`{"tool_name":"mcp__atlassian__addCommentToJiraIssue","tool_input":{"cloudId":"c",` +
+		`"issueIdOrKey":"SRE-1","commentBody":"` + words(200) + `"}}`)
+	out := runHookWithInput(cmt)
+	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
+		t.Fatalf("200 words against a 160-word comment budget must deny, got %+v", out)
+	}
+	if !strings.Contains(out.HookSpecificOutput.PermissionDecisionReason, "160-word budget") {
+		t.Fatalf("the reason must name the class budget in force: %q", out.HookSpecificOutput.PermissionDecisionReason)
+	}
+}
+
 func TestAnOfficialServerWriteIsScoredNotIgnored(t *testing.T) {
 	raw := []byte(`{"session_id":"s","tool_name":"mcp__linear-official__save_comment","tool_input":{"body":"` + words(overBudgetWords) + `"}}`)
 	if runHookWithInput(raw) == nil {
