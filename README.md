@@ -250,6 +250,11 @@ Drop whichever tracker you don't use from the matcher. The Jira tools left out a
 carry no prose — `transitionJiraIssue`, `createIssueLink` and the rest — where the hook would have
 nothing to check.
 
+The `mcp__.*__` prefix matches any server name, which is whatever you called the server in
+`claude mcp add` — or whatever the claude.ai connector calls itself, which for Atlassian is
+currently `claude_ai_Atlassian_Rovo`. The binary keys on the method after the last `__` the same
+way, so any server name reaches the same checks.
+
 Wire `ticketvoice stop` as a `Stop` hook too, so a denied write can't be left behind (see
 [above](#a-denied-write-cant-be-walked-away-from)):
 
