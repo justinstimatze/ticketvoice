@@ -120,6 +120,51 @@ func canonicalTool(tool string) string {
 	return tool
 }
 
+// unwrapExecuteWrite turns a Rovo executeWrite call into the direct call it stands for, so the Jira
+// path below never has to know about the wrapper. Since 2026-11-02 Rovo exposes only a few primary
+// tools and routes the rest through `executeWrite {name, cloudId, inputs}`, and the worklog tool is
+// one of the rest. The returned tool keeps the caller's server segment, `mcp__<server>__<name>`,
+// so a denial names the operation rather than the wrapper.
+//
+// ok is false for anything that is not executeWrite or whose `name` is not a Jira prose method
+// (createJiraIssueLink, watchJiraIssue): those pass through untouched, as before. cloudId sits on
+// the wrapper, not in `inputs`; nothing on the Jira path reads it. executeDestructive is left out
+// on purpose: a delete carries no prose.
+func unwrapExecuteWrite(tool string, raw json.RawMessage) (string, json.RawMessage, bool) {
+	server, ok := strings.CutSuffix(tool, "__executeWrite")
+	if !ok || !strings.HasPrefix(server, "mcp__") {
+		return tool, raw, false
+	}
+	var w struct {
+		Name   string          `json:"name"`
+		Inputs json.RawMessage `json:"inputs"`
+	}
+	if json.Unmarshal(raw, &w) != nil || w.Name == "" {
+		return tool, raw, false
+	}
+	inner := server + "__" + w.Name
+	if budgetgate.Vendor(inner) != "jira" {
+		return tool, raw, false
+	}
+	return inner, w.Inputs, true
+}
+
+// rewrapExecuteWrite puts a tagged `inputs` back into the original executeWrite object. Claude
+// Code's updatedInput replaces the whole tool_input, so `name` and `cloudId` must round-trip.
+// Returns nil (no rewrite) if the original can't be read back, the same fail-open as taggedInput.
+func rewrapExecuteWrite(outer, inputs json.RawMessage) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(outer, &obj) != nil {
+		return nil
+	}
+	obj["inputs"] = inputs
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
 type hookInput struct {
 	SessionID string          `json:"session_id"`
 	ToolName  string          `json:"tool_name"`
@@ -149,11 +194,13 @@ type jiraInput struct {
 	// shape advice (budgetgate.Advice) so a project map is not told to become a defect report, and
 	// it is the one genre signal in the payload that is stated rather than inferred. Only a create
 	// carries it; an edit would need the issue fetched, which a PreToolUse hook will not do.
-	IssueTypeName string                     `json:"issueTypeName"`
-	Summary       json.RawMessage            `json:"summary"`
-	Description   json.RawMessage            `json:"description"`
-	CommentBody   json.RawMessage            `json:"commentBody"`
-	Fields        map[string]json.RawMessage `json:"fields"`
+	IssueTypeName string          `json:"issueTypeName"`
+	Summary       json.RawMessage `json:"summary"`
+	Description   json.RawMessage `json:"description"`
+	CommentBody   json.RawMessage `json:"commentBody"`
+	// Comment is addOrEditJiraIssueWorklog's body field; every other Jira write uses commentBody.
+	Comment json.RawMessage            `json:"comment"`
+	Fields  map[string]json.RawMessage `json:"fields"`
 	// AdditionalFields is where the Atlassian MCP puts everything without its own parameter, labels
 	// among them; an edit puts the same thing under Fields. Labels key shape advice, so a
 	// `wayfinder:map` Epic can be told something a plain Epic is not.
@@ -275,10 +322,13 @@ func jiraProse(tool string, in jiraInput) []proseField {
 	case "editJiraIssue":
 		add(jsonString(in.Fields["summary"]), "summary", budgetgate.SummaryBudget)
 		add(jsonString(in.Fields["description"]), "issue description", budgetgate.IssueBudget)
-	case "addCommentToJiraIssue":
+	// An edit (commentId or worklogId set) replaces the whole body, so it is checked like a new post.
+	case "addCommentToJiraIssue", "addOrEditJiraIssueComment":
 		add(jsonString(in.CommentBody), "comment", budgetgate.CommentBudget)
 	case "addWorklogToJiraIssue":
 		add(jsonString(in.CommentBody), "worklog comment", budgetgate.CommentBudget)
+	case "addOrEditJiraIssueWorklog":
+		add(jsonString(in.Comment), "worklog comment", budgetgate.CommentBudget)
 	}
 	return out
 }
@@ -574,8 +624,10 @@ func tagPath(tool, kind string) []string {
 		if kind == "issue description" {
 			return []string{"fields", "description"}
 		}
-	case m == "addCommentToJiraIssue", m == "addWorklogToJiraIssue":
+	case m == "addCommentToJiraIssue", m == "addOrEditJiraIssueComment", m == "addWorklogToJiraIssue":
 		return []string{"commentBody"}
+	case m == "addOrEditJiraIssueWorklog":
+		return []string{"comment"}
 	}
 	return nil
 }
@@ -745,6 +797,9 @@ func runHookWithInput(raw []byte) *hookOutput {
 		return runStrict(in, strictTools[name])
 	}
 	in.ToolName = canonicalTool(in.ToolName)
+	outerInput := in.ToolInput
+	var wrapped bool
+	in.ToolName, in.ToolInput, wrapped = unwrapExecuteWrite(in.ToolName, in.ToolInput)
 	if out := denyRawGhWrite(in); out != nil {
 		return out
 	}
@@ -833,6 +888,9 @@ func runHookWithInput(raw []byte) *hookOutput {
 			updatedInput = u
 			break
 		}
+	}
+	if wrapped && updatedInput != nil {
+		updatedInput = rewrapExecuteWrite(outerInput, updatedInput)
 	}
 
 	var identity string

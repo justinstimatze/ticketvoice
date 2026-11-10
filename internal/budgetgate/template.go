@@ -79,6 +79,10 @@ var (
 	jiraMethods = map[string]bool{
 		"createJiraIssue": true, "editJiraIssue": true,
 		"addCommentToJiraIssue": true, "addWorklogToJiraIssue": true,
+		// Rovo's names since 2026-11-02. The old pair stays for the per-project `atlassian` server,
+		// whose current names are unconfirmed. The worklog one only reaches the hook through
+		// executeWrite; see unwrapExecuteWrite in main.go.
+		"addOrEditJiraIssueComment": true, "addOrEditJiraIssueWorklog": true,
 	}
 )
 

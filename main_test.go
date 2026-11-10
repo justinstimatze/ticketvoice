@@ -750,6 +750,12 @@ func TestJiraProseSelectsFieldsAndBudgetsPerTool(t *testing.T) {
 		{"worklog comment", "mcp__atlassian__addWorklogToJiraIssue",
 			`{"issueIdOrKey":"RE-1","timeSpent":"2h","commentBody":"one point"}`,
 			[]want{{"worklog comment", "one point", defaultCommentBudget}}},
+		{"rovo comment, an edit by commentId", "mcp__claude_ai_Atlassian_Rovo__addOrEditJiraIssueComment",
+			`{"issueIdOrKey":"RE-1","commentId":"569464","commentBody":"one point"}`,
+			[]want{{"comment", "one point", defaultCommentBudget}}},
+		{"rovo worklog reads comment, not commentBody", "mcp__claude_ai_Atlassian_Rovo__addOrEditJiraIssueWorklog",
+			`{"issueIdOrKey":"RE-1","timeSpent":"2h","comment":"one point"}`,
+			[]want{{"worklog comment", "one point", defaultCommentBudget}}},
 		{"unwatched atlassian tool", "mcp__atlassian__getJiraIssue",
 			`{"issueIdOrKey":"RE-1"}`, nil},
 	} {
@@ -844,6 +850,60 @@ func TestRunHookMatchesJiraByMethodNotServerName(t *testing.T) {
 	}
 	if got := tagPath("mcp__claude_ai_Atlassian_Rovo__editJiraIssue", "issue description"); len(got) != 2 {
 		t.Fatalf("tagPath under a connector server name = %v, want fields.description", got)
+	}
+}
+
+// Since 2026-11-02 Rovo has no primary worklog tool: it goes through executeWrite, which wraps the
+// real operation's input under `inputs`. Over budget is denied by the inner operation's rules.
+func TestRunHookUnwrapsExecuteWriteWorklog(t *testing.T) {
+	clean(t)
+	raw := []byte(`{"tool_name":"mcp__claude_ai_Atlassian_Rovo__executeWrite","tool_input":{` +
+		`"name":"addOrEditJiraIssueWorklog","cloudId":"c","inputs":{"issueIdOrKey":"RE-1",` +
+		`"timeSpent":"1h","comment":"` + words(200) + `"}}}`)
+	out := runHookWithInput(raw)
+	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
+		t.Fatalf("want deny, got %+v", out)
+	}
+}
+
+// The tag lands inside `inputs`, and the wrapper's own fields survive: updatedInput replaces the
+// whole tool_input, so dropping `name` or `cloudId` would break the call it allowed.
+func TestRunHookTagsExecuteWriteInsideInputs(t *testing.T) {
+	clean(t)
+	raw := []byte(`{"tool_name":"mcp__claude_ai_Atlassian_Rovo__executeWrite","tool_input":{` +
+		`"name":"addOrEditJiraIssueWorklog","cloudId":"c","inputs":{"issueIdOrKey":"RE-1",` +
+		`"timeSpent":"1h","comment":"Fixed the flaky test."}}}`)
+	out := runHookWithInput(raw)
+	if out == nil || out.HookSpecificOutput.UpdatedInput == nil {
+		t.Fatalf("want a tagged updatedInput, got %+v", out)
+	}
+	var got struct {
+		Name    string `json:"name"`
+		CloudID string `json:"cloudId"`
+		Inputs  struct {
+			IssueIDOrKey string `json:"issueIdOrKey"`
+			Comment      string `json:"comment"`
+		} `json:"inputs"`
+	}
+	if err := json.Unmarshal(out.HookSpecificOutput.UpdatedInput, &got); err != nil {
+		t.Fatalf("updatedInput must be valid JSON: %v", err)
+	}
+	if got.Name != "addOrEditJiraIssueWorklog" || got.CloudID != "c" || got.Inputs.IssueIDOrKey != "RE-1" {
+		t.Fatalf("wrapper fields must round-trip: %+v", got)
+	}
+	if !strings.HasPrefix(got.Inputs.Comment, agentTagRune) {
+		t.Fatalf("tag must go on inputs.comment: %q", got.Inputs.Comment)
+	}
+}
+
+// Most executeWrite operations carry no prose. They must pass through with no hook output at all.
+func TestRunHookPassesNonProseExecuteWrite(t *testing.T) {
+	clean(t)
+	raw := []byte(`{"tool_name":"mcp__claude_ai_Atlassian_Rovo__executeWrite","tool_input":{` +
+		`"name":"createJiraIssueLink","cloudId":"c","inputs":{"linkType":"Duplicate",` +
+		`"inwardIssue":"SRE-1","outwardIssue":"SRE-2"}}}`)
+	if out := runHookWithInput(raw); out != nil {
+		t.Fatalf("want no output, got %+v", out)
 	}
 }
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## Rovo's renamed Jira tools are checked again — 2026-11-10
+
+On 2026-11-02 the claude.ai Atlassian connector renamed its comment tool to
+`addOrEditJiraIssueComment` and moved the worklog tool behind `executeWrite`, as
+`addOrEditJiraIssueWorklog` with its body in `comment`. Since then Rovo comments and worklogs
+reached Jira unchecked. Both are now checked and tagged like the old tools, whose names stay for
+servers that haven't renamed. An edit (`commentId` or `worklogId` set) is checked as a new post,
+since it replaces the whole body.
+
+An `executeWrite` call whose `name` is a Jira prose operation is checked on its `inputs`, and the
+tag is written back inside `inputs` with `name` and `cloudId` kept. Any other `executeWrite`, such
+as `createJiraIssueLink`, passes through. The PreToolUse matcher has to name the new tools:
+
+    mcp__.*__(createJiraIssue|editJiraIssue|addCommentToJiraIssue|addOrEditJiraIssueComment|addWorklogToJiraIssue|executeWrite)|Bash
+
 ## The freshness checks count a Jira read — 2026-11-05
 
 A `getJiraIssue` on any Atlassian server now counts as a full read for both the `Stop` freshness
