@@ -1,10 +1,10 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"sort"
@@ -77,43 +77,94 @@ func blocksOf(raw json.RawMessage) ([]contentBlock, string) {
 	return bs, ""
 }
 
+// A long session's transcript runs to gigabytes, and reading it from the start took longer than the
+// hook's 5 s timeout. The entries since the newest compaction sit at the end of the file, so they
+// are read from there: a window of tailStart bytes, quadrupled until it holds a compaction boundary,
+// and never past tailMax. A window that stops short of any boundary yields what it holds.
+const (
+	tailStart = 4 << 20
+	tailMax   = 256 << 20
+)
+
 // entriesSinceCompaction decodes the transcript's user and assistant lines after the newest
 // compaction boundary. ok is false when the file can't be opened.
 func entriesSinceCompaction(transcriptPath string) ([]transcriptEntry, bool) {
+	return entriesSinceCompactionWindow(transcriptPath, tailStart, tailMax)
+}
+
+func entriesSinceCompactionWindow(transcriptPath string, window, max int64) ([]transcriptEntry, bool) {
 	f, err := os.Open(transcriptPath)
 	if err != nil {
 		return nil, false
 	}
 	defer f.Close()
-	// A long session's transcript runs to hundreds of thousands of lines, and decoding all of them
-	// took 7.6 s against the hook's 5 s timeout. Only lines after the newest compaction matter, and
-	// a byte search finds it without decoding anything before it.
-	var lines [][]byte
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if bytes.Contains(line, []byte(`"compact_boundary"`)) {
-			var e transcriptEntry
-			if json.Unmarshal(line, &e) == nil && e.Type == "system" && e.Subtype == "compact_boundary" {
-				lines = lines[:0]
-				continue
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, false
+	}
+	for {
+		lines, whole, err := readTail(f, fi.Size(), window)
+		if err != nil {
+			return nil, false
+		}
+		boundary := -1
+		for i := len(lines) - 1; i >= 0; i-- {
+			if isCompactBoundary(lines[i]) {
+				boundary = i
+				break
 			}
 		}
-		if !bytes.Contains(line, []byte(`"type":"user"`)) && !bytes.Contains(line, []byte(`"type":"assistant"`)) {
+		if boundary < 0 && !whole && window < max {
+			window *= 4
 			continue
 		}
-		lines = append(lines, append([]byte(nil), line...))
-	}
-	var entries []transcriptEntry
-	for _, line := range lines {
-		var e transcriptEntry
-		if json.Unmarshal(line, &e) != nil {
-			continue // a torn line is skipped, not fatal
+		var entries []transcriptEntry
+		for _, line := range lines[boundary+1:] {
+			if !bytes.Contains(line, []byte(`"type":"user"`)) && !bytes.Contains(line, []byte(`"type":"assistant"`)) {
+				continue
+			}
+			var e transcriptEntry
+			if json.Unmarshal(line, &e) != nil {
+				continue // a torn line is skipped, not fatal
+			}
+			entries = append(entries, e)
 		}
-		entries = append(entries, e)
+		return entries, true
 	}
-	return entries, true
+}
+
+func isCompactBoundary(line []byte) bool {
+	if !bytes.Contains(line, []byte(`"compact_boundary"`)) {
+		return false
+	}
+	var e transcriptEntry
+	return json.Unmarshal(line, &e) == nil && e.Type == "system" && e.Subtype == "compact_boundary"
+}
+
+// readTail returns the complete lines in the last window bytes of the file, dropping a partial
+// first line. whole reports that the window reached the start of the file.
+func readTail(f *os.File, size, window int64) (lines [][]byte, whole bool, err error) {
+	start := size - window
+	if start < 0 {
+		start = 0
+	}
+	buf := make([]byte, size-start)
+	if _, err := f.ReadAt(buf, start); err != nil && err != io.EOF {
+		return nil, false, err
+	}
+	if start > 0 {
+		i := bytes.IndexByte(buf, '\n')
+		if i < 0 {
+			return nil, false, nil
+		}
+		buf = buf[i+1:]
+	}
+	for _, l := range bytes.Split(buf, []byte{'\n'}) {
+		if len(l) > 0 {
+			lines = append(lines, l)
+		}
+	}
+	return lines, start == 0, nil
 }
 
 // staleTicketMentions returns, sorted, each ticket id the agent wrote in this turn's text that has
