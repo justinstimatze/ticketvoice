@@ -759,30 +759,30 @@ func TestJiraProseSelectsFieldsAndBudgetsPerTool(t *testing.T) {
 		want            []want
 	}{
 		{"create carries title and body", "mcp__atlassian__createJiraIssue",
-			`{"cloudId":"c","projectKey":"RE","summary":"disk fills","description":"the body"}`,
+			`{"cloudId":"c","projectKey":"ABC","summary":"disk fills","description":"the body"}`,
 			[]want{{"summary", "disk fills", defaultSummaryBudget}, {"issue description", "the body", defaultIssueBudget}}},
 		{"create with no description", "mcp__atlassian__createJiraIssue",
-			`{"cloudId":"c","projectKey":"RE","summary":"disk fills"}`,
+			`{"cloudId":"c","projectKey":"ABC","summary":"disk fills"}`,
 			[]want{{"summary", "disk fills", defaultSummaryBudget}}},
 		{"edit reads the nested fields map", "mcp__atlassian__editJiraIssue",
-			`{"issueIdOrKey":"RE-1","fields":{"summary":"new title","description":"new body"}}`,
+			`{"issueIdOrKey":"ABC-1","fields":{"summary":"new title","description":"new body"}}`,
 			[]want{{"summary", "new title", defaultSummaryBudget}, {"issue description", "new body", defaultIssueBudget}}},
 		{"edit touching no prose", "mcp__atlassian__editJiraIssue",
-			`{"issueIdOrKey":"RE-1","fields":{"labels":["bug"],"resolution":null}}`, nil},
+			`{"issueIdOrKey":"ABC-1","fields":{"labels":["bug"],"resolution":null}}`, nil},
 		{"comment", "mcp__atlassian__addCommentToJiraIssue",
-			`{"issueIdOrKey":"RE-1","commentBody":"one point"}`,
+			`{"issueIdOrKey":"ABC-1","commentBody":"one point"}`,
 			[]want{{"comment", "one point", defaultCommentBudget}}},
 		{"worklog comment", "mcp__atlassian__addWorklogToJiraIssue",
-			`{"issueIdOrKey":"RE-1","timeSpent":"2h","commentBody":"one point"}`,
+			`{"issueIdOrKey":"ABC-1","timeSpent":"2h","commentBody":"one point"}`,
 			[]want{{"worklog comment", "one point", defaultCommentBudget}}},
 		{"rovo comment, an edit by commentId", "mcp__claude_ai_Atlassian_Rovo__addOrEditJiraIssueComment",
-			`{"issueIdOrKey":"RE-1","commentId":"569464","commentBody":"one point"}`,
+			`{"issueIdOrKey":"ABC-1","commentId":"569464","commentBody":"one point"}`,
 			[]want{{"comment", "one point", defaultCommentBudget}}},
 		{"rovo worklog reads comment, not commentBody", "mcp__claude_ai_Atlassian_Rovo__addOrEditJiraIssueWorklog",
-			`{"issueIdOrKey":"RE-1","timeSpent":"2h","comment":"one point"}`,
+			`{"issueIdOrKey":"ABC-1","timeSpent":"2h","comment":"one point"}`,
 			[]want{{"worklog comment", "one point", defaultCommentBudget}}},
 		{"unwatched atlassian tool", "mcp__atlassian__getJiraIssue",
-			`{"issueIdOrKey":"RE-1"}`, nil},
+			`{"issueIdOrKey":"ABC-1"}`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := extractProse(tc.tool, json.RawMessage(tc.raw), "")
@@ -803,7 +803,7 @@ func TestJiraProseSelectsFieldsAndBudgetsPerTool(t *testing.T) {
 // fail the unmarshal for the whole call and take the summary check down with it; the point of the
 // json.RawMessage fields is that it doesn't.
 func TestJiraAdfDescriptionFallsThroughButSummaryStillChecked(t *testing.T) {
-	raw := `{"cloudId":"c","projectKey":"RE","summary":"disk fills","contentFormat":"adf",` +
+	raw := `{"cloudId":"c","projectKey":"ABC","summary":"disk fills","contentFormat":"adf",` +
 		`"description":{"type":"doc","version":1,"content":[{"type":"paragraph"}]}}`
 	got := extractProse("mcp__atlassian__createJiraIssue", json.RawMessage(raw), "")
 	if len(got) != 1 || got[0].Kind != "summary" {
@@ -811,8 +811,8 @@ func TestJiraAdfDescriptionFallsThroughButSummaryStillChecked(t *testing.T) {
 	}
 }
 
-// 20 words is the measured cap (see budgetgate.SummaryBudget). SRE-12460's real 28-word summary is
-// the shape it exists to deny: a whole finding in the title.
+// 20 words is the summary cap (see budgetgate.SummaryBudget). A 28-word summary is the shape it
+// exists to deny: a whole finding in the title.
 func TestJiraSummaryBudgetBoundary(t *testing.T) {
 	if over, _ := evaluateField(proseField{Text: words(20), Kind: "summary", Budget: defaultSummaryBudget}); over {
 		t.Fatal("20 words must be within the summary budget")
@@ -820,12 +820,12 @@ func TestJiraSummaryBudgetBoundary(t *testing.T) {
 	if over, _ := evaluateField(proseField{Text: words(21), Kind: "summary", Budget: defaultSummaryBudget}); !over {
 		t.Fatal("21 words must be over the summary budget")
 	}
-	real28 := "OpenSearchRestoreProgressAge.md Case 10 authorises force-deleting the last old-generation node " +
-		"without an explicit pass condition, a replica check or a recovery check, which loses data on a " +
-		"zero-replica cluster"
-	over, reason := evaluateField(proseField{Text: real28, Kind: "summary", Budget: defaultSummaryBudget})
+	long28 := "ReleaseChecklist.md Step 7 authorises force-removing the last old worker " +
+		"without an exit condition, a capacity check or a health check, which drops queued jobs on a " +
+		"single-worker pool"
+	over, reason := evaluateField(proseField{Text: long28, Kind: "summary", Budget: defaultSummaryBudget})
 	if !over {
-		t.Fatalf("a 28-word summary must be denied, got %d words within budget", proseWords(real28))
+		t.Fatalf("a 28-word summary must be denied, got %d words within budget", proseWords(long28))
 	}
 	// The four-slot template tells a writer to structure a body. Told that about a title, Claude
 	// puts markdown headers in a Jira summary.
@@ -850,7 +850,7 @@ func TestJiraSummaryOverrideIsSeparateFromBodyOverride(t *testing.T) {
 // doesn't discover the second on a retry.
 func TestRunHookDeniesJiraCreateOnBothFieldsAtOnce(t *testing.T) {
 	clean(t)
-	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c","projectKey":"RE",` +
+	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c","projectKey":"ABC",` +
 		`"summary":"` + words(30) + `","description":"` + words(overBudgetWords) + `"}}`)
 	out := runHookWithInput(raw)
 	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
@@ -863,12 +863,12 @@ func TestRunHookDeniesJiraCreateOnBothFieldsAtOnce(t *testing.T) {
 }
 
 // The server segment of an MCP tool name is the user's (or the claude.ai connector's) to choose.
-// Measured on 2026-09-08: the connector surfaced as `claude_ai_Atlassian_Rovo`, and a hook keyed on
-// `mcp__atlassian__` let a 200-word Jira comment through silently. Every dispatch keys on the method.
+// The connector surfaces as `claude_ai_Atlassian_Rovo`, and a hook keyed on `mcp__atlassian__`
+// would let a 200-word Jira comment through silently. Every dispatch keys on the method.
 func TestRunHookMatchesJiraByMethodNotServerName(t *testing.T) {
 	clean(t)
 	raw := []byte(`{"tool_name":"mcp__claude_ai_Atlassian_Rovo__addCommentToJiraIssue","tool_input":{"cloudId":"c",` +
-		`"issueIdOrKey":"RE-1","commentBody":"` + words(200) + `"}}`)
+		`"issueIdOrKey":"ABC-1","commentBody":"` + words(200) + `"}}`)
 	out := runHookWithInput(raw)
 	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
 		t.Fatalf("want deny, got %+v", out)
@@ -878,12 +878,12 @@ func TestRunHookMatchesJiraByMethodNotServerName(t *testing.T) {
 	}
 }
 
-// Since 2026-11-02 Rovo has no primary worklog tool: it goes through executeWrite, which wraps the
+// Rovo has no primary worklog tool: it goes through executeWrite, which wraps the
 // real operation's input under `inputs`. Over budget is denied by the inner operation's rules.
 func TestRunHookUnwrapsExecuteWriteWorklog(t *testing.T) {
 	clean(t)
 	raw := []byte(`{"tool_name":"mcp__claude_ai_Atlassian_Rovo__executeWrite","tool_input":{` +
-		`"name":"addOrEditJiraIssueWorklog","cloudId":"c","inputs":{"issueIdOrKey":"RE-1",` +
+		`"name":"addOrEditJiraIssueWorklog","cloudId":"c","inputs":{"issueIdOrKey":"ABC-1",` +
 		`"timeSpent":"1h","comment":"` + words(200) + `"}}}`)
 	out := runHookWithInput(raw)
 	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
@@ -896,7 +896,7 @@ func TestRunHookUnwrapsExecuteWriteWorklog(t *testing.T) {
 func TestRunHookTagsExecuteWriteInsideInputs(t *testing.T) {
 	clean(t)
 	raw := []byte(`{"tool_name":"mcp__claude_ai_Atlassian_Rovo__executeWrite","tool_input":{` +
-		`"name":"addOrEditJiraIssueWorklog","cloudId":"c","inputs":{"issueIdOrKey":"RE-1",` +
+		`"name":"addOrEditJiraIssueWorklog","cloudId":"c","inputs":{"issueIdOrKey":"ABC-1",` +
 		`"timeSpent":"1h","comment":"Fixed the flaky test."}}}`)
 	out := runHookWithInput(raw)
 	if out == nil || out.HookSpecificOutput.UpdatedInput == nil {
@@ -913,7 +913,7 @@ func TestRunHookTagsExecuteWriteInsideInputs(t *testing.T) {
 	if err := json.Unmarshal(out.HookSpecificOutput.UpdatedInput, &got); err != nil {
 		t.Fatalf("updatedInput must be valid JSON: %v", err)
 	}
-	if got.Name != "addOrEditJiraIssueWorklog" || got.CloudID != "c" || got.Inputs.IssueIDOrKey != "RE-1" {
+	if got.Name != "addOrEditJiraIssueWorklog" || got.CloudID != "c" || got.Inputs.IssueIDOrKey != "ABC-1" {
 		t.Fatalf("wrapper fields must round-trip: %+v", got)
 	}
 	if !strings.HasPrefix(got.Inputs.Comment, agentTagRune) {
@@ -926,7 +926,7 @@ func TestRunHookPassesNonProseExecuteWrite(t *testing.T) {
 	clean(t)
 	raw := []byte(`{"tool_name":"mcp__claude_ai_Atlassian_Rovo__executeWrite","tool_input":{` +
 		`"name":"createJiraIssueLink","cloudId":"c","inputs":{"linkType":"Duplicate",` +
-		`"inwardIssue":"SRE-1","outwardIssue":"SRE-2"}}}`)
+		`"inwardIssue":"XYZ-1","outwardIssue":"XYZ-2"}}}`)
 	if out := runHookWithInput(raw); out != nil {
 		t.Fatalf("want no output, got %+v", out)
 	}
@@ -937,7 +937,7 @@ func TestRunHookPassesNonProseExecuteWrite(t *testing.T) {
 // replaces the whole object rather than merging into it.
 func TestRunHookTagsJiraDescriptionNotSummary(t *testing.T) {
 	clean(t)
-	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c","projectKey":"RE",` +
+	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c","projectKey":"ABC",` +
 		`"issueTypeName":"Bug","summary":"disk fills","description":"the body\n\nImpact: none - test fixture."}}`)
 	out := runHookWithInput(raw)
 	if out == nil || out.HookSpecificOutput.PermissionDecision != "allow" {
@@ -985,7 +985,7 @@ func TestCanonicalToolMapsTheOfficialServerAlias(t *testing.T) {
 // and the sibling keys inside `fields` are values this hook does not understand and must not drop.
 func TestRunHookTagsNestedJiraEditDescription(t *testing.T) {
 	clean(t)
-	raw := []byte(`{"tool_name":"mcp__atlassian__editJiraIssue","tool_input":{"cloudId":"c","issueIdOrKey":"RE-1",` +
+	raw := []byte(`{"tool_name":"mcp__atlassian__editJiraIssue","tool_input":{"cloudId":"c","issueIdOrKey":"ABC-1",` +
 		`"fields":{"description":"the body\n\nImpact: none - test fixture.","labels":["bug"]}}}`)
 	out := runHookWithInput(raw)
 	if out == nil || out.HookSpecificOutput.PermissionDecision != "allow" {
@@ -1004,7 +1004,7 @@ func TestRunHookTagsNestedJiraEditDescription(t *testing.T) {
 	if got.Fields.Description != "🤖 "+"the body\n\nImpact: none - test fixture." {
 		t.Fatalf("fields.description must carry the tag, got %q", got.Fields.Description)
 	}
-	if len(got.Fields.Labels) != 1 || got.IssueIDOrKey != "RE-1" {
+	if len(got.Fields.Labels) != 1 || got.IssueIDOrKey != "ABC-1" {
 		t.Fatalf("sibling keys must round-trip, got %+v", got)
 	}
 }
@@ -1014,7 +1014,7 @@ func TestRunHookTagsNestedJiraEditDescription(t *testing.T) {
 func TestRunHookBridgesJiraCommentToSiblings(t *testing.T) {
 	t.Setenv("TICKETVOICE_COPE_GATE", fakeSiblingBinary(t, "cope-gate", ""))
 	t.Setenv("TICKETVOICE_BASANITE", fakeSiblingBinary(t, "basanite", "load-bearing ×1 → supporting"))
-	raw := []byte(`{"tool_name":"mcp__atlassian__addCommentToJiraIssue","tool_input":{"issueIdOrKey":"RE-1",` +
+	raw := []byte(`{"tool_name":"mcp__atlassian__addCommentToJiraIssue","tool_input":{"issueIdOrKey":"ABC-1",` +
 		`"commentBody":"` + words(20) + `"}}`)
 	out := runHookWithInput(raw)
 	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
@@ -1031,7 +1031,7 @@ func TestRunHookBridgesJiraCommentToSiblings(t *testing.T) {
 func TestRunHookDoesNotForwardASummaryToSiblings(t *testing.T) {
 	t.Setenv("TICKETVOICE_COPE_GATE", fakeSiblingBinary(t, "cope-gate", "dangling_end: 1 violation(s)"))
 	t.Setenv("TICKETVOICE_BASANITE", fakeSiblingBinary(t, "basanite", "load-bearing ×1 → supporting"))
-	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c","projectKey":"RE",` +
+	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c","projectKey":"ABC",` +
 		`"summary":"` + words(10) + `"}}`)
 	if out := runHookWithInput(raw); out != nil {
 		t.Fatalf("a summary-only create must reach no sibling and produce no output, got %+v", out)
@@ -1043,7 +1043,7 @@ func TestRunHookDoesNotForwardASummaryToSiblings(t *testing.T) {
 func TestRunHookDeniedCommentCarriesNoShapeTemplate(t *testing.T) {
 	clean(t)
 	raw := []byte(`{"tool_name":"mcp__atlassian__addCommentToJiraIssue","tool_input":{"cloudId":"c",` +
-		`"issueIdOrKey":"SRE-1","commentBody":"` + words(300) + `"}}`)
+		`"issueIdOrKey":"XYZ-1","commentBody":"` + words(300) + `"}}`)
 	out := runHookWithInput(raw)
 	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
 		t.Fatalf("want deny, got %+v", out)
@@ -1060,7 +1060,7 @@ func TestRunHookDeniedCommentCarriesNoShapeTemplate(t *testing.T) {
 func TestRunHookDeniedIssueStillCarriesTheTemplate(t *testing.T) {
 	clean(t)
 	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c",` +
-		`"projectKey":"SRE","summary":"short enough title","description":"` + words(300) + `"}}`)
+		`"projectKey":"XYZ","summary":"short enough title","description":"` + words(300) + `"}}`)
 	out := runHookWithInput(raw)
 	if out == nil || !strings.Contains(out.HookSpecificOutput.PermissionDecisionReason, "Four slots") {
 		t.Fatalf("an issue description keeps the template: %+v", out)
@@ -1072,7 +1072,7 @@ func TestRunHookDeniedIssueStillCarriesTheTemplate(t *testing.T) {
 func TestRunHookOverSummaryUnderBodyCarriesNoBodyAdvice(t *testing.T) {
 	clean(t)
 	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c",` +
-		`"projectKey":"SRE","summary":"` + words(30) + `","description":"a short body"}}`)
+		`"projectKey":"XYZ","summary":"` + words(30) + `","description":"a short body"}}`)
 	out := runHookWithInput(raw)
 	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
 		t.Fatalf("want deny, got %+v", out)
@@ -1091,13 +1091,13 @@ func TestRunHookPerClassBudgetOverrides(t *testing.T) {
 	t.Setenv("TICKETVOICE_MAX_COMMENT_WORDS", "160")
 
 	desc := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c",` +
-		`"projectKey":"SRE","summary":"short title","description":"` + cleanIssueBody(296) + `"}}`) // 300 words once the impact line is counted
+		`"projectKey":"XYZ","summary":"short title","description":"` + cleanIssueBody(296) + `"}}`) // 300 words once the impact line is counted
 	if out := runHookWithInput(desc); out == nil || out.HookSpecificOutput.PermissionDecision != "allow" {
 		t.Fatalf("300 words against a 300-word issue budget must pass, got %+v", out)
 	}
 
 	cmt := []byte(`{"tool_name":"mcp__atlassian__addCommentToJiraIssue","tool_input":{"cloudId":"c",` +
-		`"issueIdOrKey":"SRE-1","commentBody":"` + words(200) + `"}}`)
+		`"issueIdOrKey":"XYZ-1","commentBody":"` + words(200) + `"}}`)
 	out := runHookWithInput(cmt)
 	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
 		t.Fatalf("200 words against a 160-word comment budget must deny, got %+v", out)
@@ -1113,17 +1113,17 @@ func TestRunHookLabelsReachAdviceFromBothPlaces(t *testing.T) {
 	clean(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "templates.txt")
-	if err := os.WriteFile(path, []byte("[jira.label:wayfinder:map.issue]\nDestination, settled, out of scope.\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("[jira.label:roadmap:map.issue]\nDestination, settled, out of scope.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TICKETVOICE_TEMPLATE_FILE", path)
 
 	for name, raw := range map[string]string{
 		"create carries them in additional_fields": `{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{` +
-			`"cloudId":"c","projectKey":"SRE","issueTypeName":"Epic","summary":"short title",` +
-			`"additional_fields":{"labels":["wayfinder:map"]},"description":"` + words(300) + `"}}`,
+			`"cloudId":"c","projectKey":"XYZ","issueTypeName":"Epic","summary":"short title",` +
+			`"additional_fields":{"labels":["roadmap:map"]},"description":"` + words(300) + `"}}`,
 		"edit carries them in fields": `{"tool_name":"mcp__atlassian__editJiraIssue","tool_input":{` +
-			`"cloudId":"c","issueIdOrKey":"SRE-1","fields":{"labels":["wayfinder:map"],` +
+			`"cloudId":"c","issueIdOrKey":"XYZ-1","fields":{"labels":["roadmap:map"],` +
 			`"description":"` + words(300) + `"}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1142,8 +1142,8 @@ func TestRunHookLabelsReachAdviceFromBothPlaces(t *testing.T) {
 	}
 
 	// A label array that is not an array of strings costs a lookup and nothing else.
-	raw := `{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c","projectKey":"SRE",` +
-		`"issueTypeName":"Epic","summary":"short title","additional_fields":{"labels":"wayfinder:map"},` +
+	raw := `{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c","projectKey":"XYZ",` +
+		`"issueTypeName":"Epic","summary":"short title","additional_fields":{"labels":"roadmap:map"},` +
 		`"description":"` + words(300) + `"}}`
 	out := runHookWithInput([]byte(raw))
 	if out == nil || !strings.Contains(out.HookSpecificOutput.PermissionDecisionReason, "Four slots") {
@@ -1305,7 +1305,7 @@ func TestJiraWrongTypedKeysDoNotHideProse(t *testing.T) {
 		{"additional_fields null", `"additional_fields":null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := `{"cloudId":"c","projectKey":"RE",` + tc.extra + `,"summary":"disk fills","description":"the body"}`
+			raw := `{"cloudId":"c","projectKey":"ABC",` + tc.extra + `,"summary":"disk fills","description":"the body"}`
 			got := extractProse("mcp__atlassian__createJiraIssue", json.RawMessage(raw), "")
 			if len(got) != 2 || got[0].Kind != "summary" || got[1].Kind != "issue description" {
 				t.Fatalf("want summary and description, got %+v", got)
@@ -1313,7 +1313,7 @@ func TestJiraWrongTypedKeysDoNotHideProse(t *testing.T) {
 		})
 	}
 	// An edit whose `fields` is the wrong type has nothing to read and must not panic.
-	if got := extractProse("mcp__atlassian__editJiraIssue", json.RawMessage(`{"issueIdOrKey":"RE-1","fields":"x"}`), ""); len(got) != 0 {
+	if got := extractProse("mcp__atlassian__editJiraIssue", json.RawMessage(`{"issueIdOrKey":"ABC-1","fields":"x"}`), ""); len(got) != 0 {
 		t.Fatalf("want nothing, got %+v", got)
 	}
 	// A valid issueTypeName and labels still key the advice.
@@ -1326,7 +1326,7 @@ func TestJiraWrongTypedKeysDoNotHideProse(t *testing.T) {
 
 func TestRunHookDeniesOverBudgetJiraDespiteWrongTypedKey(t *testing.T) {
 	clean(t)
-	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c","projectKey":"RE",` +
+	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c","projectKey":"ABC",` +
 		`"issueTypeName":7,"summary":"` + words(30) + `","description":"short"}}`)
 	out := runHookWithInput(raw)
 	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
@@ -1343,12 +1343,12 @@ func TestRunHookExecuteWriteInputsStringifiedOrMissing(t *testing.T) {
 	}
 	str := func(s string) string { b, _ := json.Marshal(s); return string(b) }
 
-	over := `{"issueIdOrKey":"RE-1","timeSpent":"1h","comment":"` + words(200) + `"}`
+	over := `{"issueIdOrKey":"ABC-1","timeSpent":"1h","comment":"` + words(200) + `"}`
 	if out := call(`,"inputs":` + str(over)); out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
 		t.Fatalf("stringified inputs, over budget: want deny, got %+v", out)
 	}
 
-	ok := `{"issueIdOrKey":"RE-1","timeSpent":"1h","comment":"Fixed the flaky test."}`
+	ok := `{"issueIdOrKey":"ABC-1","timeSpent":"1h","comment":"Fixed the flaky test."}`
 	out := call(`,"inputs":` + str(ok))
 	if out == nil || out.HookSpecificOutput.UpdatedInput == nil {
 		t.Fatalf("stringified inputs: want a tagged updatedInput, got %+v", out)
@@ -1380,9 +1380,9 @@ func TestRunHookDoesNotTagAdfContentFormat(t *testing.T) {
 	clean(t)
 	adf := `{\"type\":\"doc\",\"version\":1,\"content\":[]}\n\nImpact: none - test fixture.`
 	for _, tc := range []struct{ name, tool, input string }{
-		{"create description", "createJiraIssue", `"projectKey":"RE","description":"` + adf + `"`},
-		{"edit description", "editJiraIssue", `"issueIdOrKey":"RE-1","fields":{"description":"` + adf + `"}`},
-		{"comment", "addCommentToJiraIssue", `"issueIdOrKey":"RE-1","commentBody":"` + adf + `"`},
+		{"create description", "createJiraIssue", `"projectKey":"ABC","description":"` + adf + `"`},
+		{"edit description", "editJiraIssue", `"issueIdOrKey":"ABC-1","fields":{"description":"` + adf + `"}`},
+		{"comment", "addCommentToJiraIssue", `"issueIdOrKey":"ABC-1","commentBody":"` + adf + `"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := func(format string) []byte {

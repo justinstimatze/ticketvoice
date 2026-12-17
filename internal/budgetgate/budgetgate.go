@@ -46,10 +46,9 @@ func AgentTagEnabled() bool {
 //
 // SummaryBudget covers a title field rather than a body — Jira's `summary`, the one tracker field
 // this gate sees that has no Linear counterpart it forwards (Linear's title is never extracted).
-// 20 is measured, not chosen: across 100 consecutively filed SRE and RE issues, summary length ran
-// p50 11 words, p90 16, max 28. A cap at the p90 would deny six of that hundred, four of which
-// read as correctly sized; 20 denies the two that put a whole finding in the title. The field's own
-// hard ceiling is Jira's 255 characters, which nothing in that sample came within 45 of.
+// 20 is set from the observed spread of Jira summary lengths: a cap at the 90th percentile would
+// deny titles that read as correctly sized, while 20 denies the ones that put a whole finding in the
+// title. The field's own hard ceiling is Jira's 255 characters.
 const (
 	IssueBudget   = 200
 	CommentBudget = 120
@@ -129,11 +128,10 @@ func SummaryBudgetFor() int {
 // BudgetForKind resolves the budget for one write, most specific override first: the class's own
 // variable, then TICKETVOICE_MAX_WORDS, then the compiled default.
 //
-// One knob for every class cannot express the shape of the problem. Measured across 291 issues and
-// 278 comments on one operator's tracker, the two fields drifted by different multiples once agents
-// began filing: description medians went 129 to 508 words, comment medians 44 to 302. A single
-// TICKETVOICE_MAX_WORDS raised far enough to stop denying descriptions retires the comment check
-// entirely, so each class carries its own variable and the shared one stays the fallback it was.
+// One knob for every class cannot express the shape of the problem: descriptions and comments grow
+// by different multiples once agents write them. A single TICKETVOICE_MAX_WORDS raised far enough
+// to stop denying descriptions retires the comment check entirely, so each class carries its own
+// variable and the shared one stays the fallback it was.
 func BudgetForKind(kind string, base int) int {
 	switch KindClass(kind) {
 	case "summary":
@@ -191,9 +189,9 @@ func EvaluateSummary(text string, budget int) (over bool, reason string) {
 		words, budget, words-budget)
 }
 
-// A sibling's note is bounded before it goes anywhere near a denial reason. Measured on 2026-09-01:
-// a 936-word Epic drew a 4,342-byte reason of which 4,256 were cope's, because cope repeats a
-// ~250-character rationale once per violation and that Epic tripped eleven. Every byte reaches
+// A sibling's note is bounded before it goes anywhere near a denial reason: cope repeats a
+// ~250-character rationale once per violation, so a long body with many violations drew a reason
+// that was almost entirely cope's note. Every byte reaches
 // Claude's context on every denial — the same argument that caps the operator template file — and a
 // sibling note is the part that scales with the writing rather than being fixed.
 const (
@@ -221,9 +219,9 @@ func truncRunes(s string, max int) string {
 // one with a count: a rule that fired nine times stated its rationale nine times, and the header
 // already says "flip×9", so the repetition is pure duplication. Only then is the whole note bounded.
 //
-// Capping without the dedup pass inverts the priority. Measured on 2026-09-01: nine identical flip
-// rationales filled the budget and the cap then dropped paragraph_uniformity and short_close, which
-// were the two findings the writer had not already been told about eight times.
+// Capping without the dedup pass inverts the priority: nine identical flip rationales fill the
+// budget and the cap then drops paragraph_uniformity and short_close, the two findings the writer
+// had not already been told about eight times.
 func trimNote(s string) string {
 	var out []string
 	at := map[string]int{} // line -> its index in out
@@ -270,8 +268,8 @@ var vendorNames = map[string]string{"jira": "Jira", "linear": "Linear", "github"
 // the text is "about to be written to Linear" from a label it derives from the absence of a
 // file_path. Neither is true of a Jira or GitHub write, and Claude reads the note.
 //
-// Naming the real tool in the payload instead is not available. Measured on 2026-09-01,
-// cope-gate -pretool returns no verdict at all for a tool name it does not know — an Atlassian one
+// Naming the real tool in the payload instead is not available: cope-gate -pretool
+// returns no verdict at all for a tool name it does not know — an Atlassian one
 // included — so the bridge is what buys a verdict, and correcting the note afterwards is what makes
 // it honest. The bare-word substitution is coupled to basanite's current label and degrades to a
 // no-op if that wording changes, which is the right failure: a stale rule leaves the note as it was.

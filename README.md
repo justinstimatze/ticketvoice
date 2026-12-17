@@ -358,10 +358,9 @@ Either way Claude gets the same reason text and no result but "retry shorter," w
 override the length backstop per class. `TICKETVOICE_MAX_WORDS` still applies to every class as the
 fallback, and a class variable beats it. None of them touch cope or basanite's own verdicts.
 
-One knob for every class cannot express the problem. Measured across 291 issues and 278 comments on
-one tracker, the two fields drifted by different multiples once agents began filing: description
-medians went 129 to 508 words, comment medians 44 to 302. A `TICKETVOICE_MAX_WORDS` raised far enough
-to stop denying descriptions retires the comment check entirely.
+One knob for every class cannot express the problem: descriptions and comments grow by different
+multiples once agents begin filing. A `TICKETVOICE_MAX_WORDS` raised far enough to stop denying
+descriptions retires the comment check entirely.
 
 `TICKETVOICE_TEMPLATE_FILE` and `TICKETVOICE_TEMPLATE` select shape advice — see
 [Shape advice](#shape-advice).
@@ -400,10 +399,9 @@ that's supposed to be long. A patch-based edit is counted on its inserted text a
 rest of the body alone. Below 200 words, a body with section headers gets an extra line in the
 reason: headers cost two lines each and imply more document than there is.
 
-A Jira summary is counted against its own 20-word budget, which is measured rather than chosen:
-across 100 consecutively filed issues, summary length ran p50 11 words, p90 16, max 28. A cap at the
-p90 would have denied six of that hundred, four of which read as correctly sized; 20 denies the two
-that put a whole finding in the title. Its denial reason carries the count and the cap and nothing
+A Jira summary is counted against its own 20-word budget, set from the observed spread of summary
+lengths: a cap at the 90th percentile would deny titles that read as correctly sized, while 20
+denies the ones that put a whole finding in the title. Its denial reason carries the count and the cap and nothing
 else — the four-slot body template tells a writer to structure a body, and told that about a title,
 Claude puts markdown headers in a Jira summary.
 
@@ -420,8 +418,8 @@ and prints only where a template covers that tracker and class.
 
 It used to print unconditionally, one four-slot defect-report template on every denial whatever was
 being written. That is an assertion about genre the hook has no way to justify: a progress update, a
-triage record and a verification log are all legitimate comment bodies. Measured on 2026-08-31, a
-1,246-word progress update was denied and instructed to become a defect report.
+triage record and a verification log are all legitimate comment bodies, and a long progress update
+was denied and instructed to become a defect report.
 
 So the built-in table gives the issue class the four-slot template and gives the comment and summary
 classes nothing. An over-long comment is told it is over long, and that is all. Nothing infers
@@ -451,21 +449,21 @@ Keys resolve most specific first, and `default.<class>` catches what nothing els
 An edit gets no advice at all by default. It revises a document that already has a shape, so the
 writer is not composing a defect report, and `editJiraIssue` is also the least-informed call this
 hook sees: its schema carries no `issueTypeName`, and labels ride along only when the caller means
-to write them. A description-only edit of an Epic was denied on 2026-09-01 and handed the four-slot
-template on exactly that basis. What the document is still wins over what is being done to it, so a
+to write them. A description-only edit of an Epic was handed the four-slot template on exactly that
+basis. What the document is still wins over what is being done to it, so a
 label beats the operation; the operation beats the bare class.
 
 Tracker is `jira`, `linear` or `github`; class is `issue`, `comment` or `summary`. Labels match
-verbatim apart from case, separators included, so a Jira label of `wayfinder:map` is the section
-`[jira.label:wayfinder:map.issue]` — keys are constructed and looked up whole, never parsed, so a
+verbatim apart from case, separators included, so a Jira label of `roadmap:map` is the section
+`[jira.label:roadmap:map.issue]` — keys are constructed and looked up whole, never parsed, so a
 label carrying a separator is unambiguous rather than merely tolerated. The `label:` prefix keeps the
 two namespaces apart: a label named `bug` cannot be mistaken for the Bug issue type.
 
-A label sits ahead of the subtype because it is the finer signal — a `wayfinder:map` Epic and a plain
+A label sits ahead of the subtype because it is the finer signal — a `roadmap:map` Epic and a plain
 Epic are different documents and the type alone cannot say which. Neither is the hook inferring a
 genre: both are fields the caller filled in before the hook ran, which is exactly what makes them
-usable. An Epic holding a project map was denied on 2026-09-01 and told to fill four defect slots,
-which a class-only key cannot tell from a bug report. Every key carries a class deliberately: a bare `[jira]`
+usable. An Epic holding a project map would be told to fill four defect slots, which a
+class-only key cannot tell from a bug report. Every key carries a class deliberately: a bare `[jira]`
 catch-all would hand the issue template to a Jira comment, which is the failure above. A section
 declared with no body suppresses the built-in, which is how you ask for the count alone.
 
@@ -517,10 +515,10 @@ new flag on its side.
 
 What each sibling contributes to a denial is bounded: long lines lose their tails, identical lines
 collapse to one carrying a count, and the whole note is capped at 1 KiB with a marker. All three
-passes exist because the reason reaches Claude's context on every denial. A 936-word Epic drew a
-4,342-byte reason of which 4,256 were cope's, since cope restates a rule's rationale once per
-violation and that Epic tripped one rule nine times — and capping without the dedup pass kept the
-nine copies and dropped the two findings that had only fired once.
+passes exist because the reason reaches Claude's context on every denial. cope restates a rule's
+rationale once per violation, so a long Epic that trips one rule nine times drew a reason made
+almost entirely of cope's note — and capping without the dedup pass kept the nine copies and
+dropped the two findings that had only fired once.
 
 Both siblings also name Linear in a note about a Jira or GitHub write, because the bridge hands them
 a Linear-shaped payload: cope echoes the tool it was given, basanite derives the label from the

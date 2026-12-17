@@ -145,18 +145,18 @@ func TestStopBlocksOnAStaleMentionOnceThenLetsTheTurnEnd(t *testing.T) {
 
 // The Atlassian server name varies by how it was added, so the reads are matched on the method.
 func TestFreshCountsJiraReadsAndCreatesButNotASearch(t *testing.T) {
-	t.Setenv("TICKETVOICE_FRESH_KEYS", "RE")
+	t.Setenv("TICKETVOICE_FRESH_KEYS", "ABC")
 	p := writeTranscript(t,
 		tCompact,
 		tUser("status?"),
-		tToolUse("j1", "mcp__claude_ai_Atlassian_Rovo__getJiraIssue", `{"cloudId":"c","issueIdOrKey":"RE-1"}`),
+		tToolUse("j1", "mcp__claude_ai_Atlassian_Rovo__getJiraIssue", `{"cloudId":"c","issueIdOrKey":"ABC-1"}`),
 		tToolUse("j2", "mcp__atlassian__searchJiraIssuesUsingJql", `{"jql":"assignee = currentUser()"}`),
-		tToolResult("j2", `{"issues":[{"key":"RE-2","fields":{"status":{"name":"Done"}}}]}`),
-		tToolUse("j3", "mcp__atlassian__createJiraIssue", `{"projectKey":"RE","summary":"x"}`),
-		tToolResult("j3", `{"id":"10042","key":"RE-3","self":"https://x/rest/api/3/issue/10042"}`),
-		tAssistantText("RE-1 is in review, RE-2 is done, and I filed RE-3."),
+		tToolResult("j2", `{"issues":[{"key":"ABC-2","fields":{"status":{"name":"Done"}}}]}`),
+		tToolUse("j3", "mcp__atlassian__createJiraIssue", `{"projectKey":"ABC","summary":"x"}`),
+		tToolResult("j3", `{"id":"10042","key":"ABC-3","self":"https://x/rest/api/3/issue/10042"}`),
+		tAssistantText("ABC-1 is in review, ABC-2 is done, and I filed ABC-3."),
 	)
-	if got := staleTicketMentions(p); !reflect.DeepEqual(got, []string{"RE-2"}) {
-		t.Fatalf("got %v, want only the searched RE-2 stale", got)
+	if got := staleTicketMentions(p); !reflect.DeepEqual(got, []string{"ABC-2"}) {
+		t.Fatalf("got %v, want only the searched ABC-2 stale", got)
 	}
 }

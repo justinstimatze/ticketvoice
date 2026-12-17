@@ -194,7 +194,7 @@ func staleTicketMentions(transcriptPath string) []string {
 				}
 			case e.Type == "user" && b.Type == "tool_result" && pendingCreate[b.ToolUseID]:
 				// Linear returns the new ticket as `identifier`; Jira passes through its REST
-				// create response, `{"id":"10042","key":"RE-24","self":"…"}`, where `id` is the
+				// create response, `{"id":"10042","key":"ABC-24","self":"…"}`, where `id` is the
 				// numeric one nobody writes in prose.
 				var out struct {
 					Identifier string `json:"identifier"`

@@ -2,9 +2,9 @@
 
 ## Rovo's renamed Jira tools are checked again — 2026-11-10
 
-On 2026-11-02 the claude.ai Atlassian connector renamed its comment tool to
+The claude.ai Atlassian connector renamed its comment tool to
 `addOrEditJiraIssueComment` and moved the worklog tool behind `executeWrite`, as
-`addOrEditJiraIssueWorklog` with its body in `comment`. Since then Rovo comments and worklogs
+`addOrEditJiraIssueWorklog` with its body in `comment`. Rovo comments and worklogs
 reached Jira unchecked. Both are now checked and tagged like the old tools, whose names stay for
 servers that haven't renamed. An edit (`commentId` or `worklogId` set) is checked as a new post,
 since it replaces the whole body.
@@ -22,7 +22,7 @@ check and the branch-ticket nudge, and a `createJiraIssue` result's `key` counts
 `searchJiraIssuesUsingJql` result doesn't, for the same reason a Linear list doesn't. The
 branch-ticket nudge also finds a Jira parent, at `fields.parent.key`, and asks for it to be read
 too. Jira keys
-still have to be named in `TICKETVOICE_FRESH_KEYS` (e.g. `CUR,RE`); the default stays `CUR`.
+still have to be named in `TICKETVOICE_FRESH_KEYS` (e.g. `CUR,ABC`); the default stays `CUR`.
 
 ## A release note gets a check of its own — 2026-11-01
 
@@ -376,10 +376,10 @@ starts — which nobody does, making every named section unreachable in practice
 sections were dead configuration on that basis.
 
 A label is reachable, because the call already carries it. `[<tracker>.label:<label>.<class>]` now
-resolves ahead of the subtype, since a label is the finer signal: a `wayfinder:map` Epic and a plain
+resolves ahead of the subtype, since a label is the finer signal: a `roadmap:map` Epic and a plain
 Epic are different documents and `issueTypeName` alone cannot say which. Labels come from
 `additional_fields` on a create and `fields` on an edit, matched verbatim apart from case with their
-separators intact, so a Jira label of `wayfinder:map` is the section `[jira.label:wayfinder:map.issue]`.
+separators intact, so a Jira label of `roadmap:map` is the section `[jira.label:roadmap:map.issue]`.
 Keys are constructed and looked up whole rather than parsed, which is what makes a label containing
 the separator unambiguous instead of merely tolerated. The `label:` prefix keeps the namespaces
 apart, so a label named `bug` cannot be read as the Bug issue type.
@@ -393,17 +393,16 @@ Consequence: `Advice` takes labels variadically, so the two callers that have no
 
 ## Bound the sibling notes, key advice on issue type, stop naming Linear — 2026-09-01
 
-Three findings from the first live denial, a 936-word Jira Epic.
+Three findings from a long Jira Epic that was denied.
 
-The reason was 4,342 bytes and 4,256 of them were cope's note, because cope restates a rule's
+Nearly all of the reason was cope's note, because cope restates a rule's
 rationale once per violation and that Epic tripped one rule nine times. Every byte reaches Claude's
 context on every denial, which is the argument that already capped the operator template file, and a
 sibling note is the part that scales with the writing rather than being fixed. Notes are now bounded
 in three passes: each line loses its tail, keeping the identifier a finding leads with; identical
 lines collapse to one carrying a count; then the whole note is capped at 1 KiB with a marker. The
 order decides which findings survive — capping alone kept nine copies of one rationale and dropped
-`paragraph_uniformity` and `short_close`, the two rules that had fired once each. 4,342 bytes became
-1,381 with nothing truncated.
+`paragraph_uniformity` and `short_close`, the two rules that had fired once each.
 
 Shape advice now resolves through `<tracker>.<subtype>.<class>` before `<tracker>.<class>`. That Epic
 was a project map and was told to fill four defect-report slots, which a class-only key cannot tell
@@ -413,7 +412,7 @@ edit would need the issue fetched, which this hook will not do.
 
 Both siblings named Linear in a note about a Jira write. cope echoes the tool name it was handed and
 basanite derives its label from the absent `file_path`, both reading the synthetic payload the bridge
-builds. Naming the real tool in that payload is not available: measured the same day,
+builds. Naming the real tool in that payload is not available:
 `cope-gate -pretool` returns no verdict at all for a tool name it does not know, an Atlassian one
 included, so the bridge is what buys a verdict and correcting the note afterwards is what makes it
 honest. The substitution is coupled to basanite's current wording and becomes a no-op if that
@@ -426,21 +425,19 @@ Claude is being asked to act on.
 ## A budget per class, and shape advice that stops guessing genre — 2026-09-01
 
 One `TICKETVOICE_MAX_WORDS` for every class could not express the problem it was being asked to
-solve. Measured across 291 issues and 278 comments on one operator's Jira, the two fields drifted by
-different multiples once agents began filing: description medians ran 129 words through 2024 and
-2025 and 508 in 2026-Q3, comment medians 44 and then 302. Raising the shared variable far enough to
-stop denying descriptions retires the comment check entirely. So each class now carries its own —
+solve. Descriptions and comments grow by different multiples once agents begin filing, and
+raising the shared variable far enough to stop denying descriptions retires the comment check
+entirely. So each class now carries its own —
 `TICKETVOICE_MAX_ISSUE_WORDS`, `TICKETVOICE_MAX_COMMENT_WORDS`, `TICKETVOICE_MAX_SUMMARY_WORDS` —
 with the shared one demoted to the fallback it always was and the compiled defaults untouched.
 
-The same measurement says the compiled defaults were never the problem. 150 sits between that
-operator's pre-agent p50 of 129 and p75 of 192, and 120 between a comment p75 of 76 and p90 of 158.
-Both are well-calibrated numbers for a human writing tickets. What changed was who was writing them,
-which is a thing to configure rather than a default to move.
+The compiled defaults were never the problem. They are well-calibrated numbers for a human writing
+tickets. What changed was who was writing them, which is a thing to configure rather than a default
+to move.
 
 The denial itself no longer asserts a genre. It printed one four-slot defect-report template on every
-rejection, whatever was being written — measured on 2026-08-31, a 1,246-word progress update was
-denied and told to become a defect report. A progress update, a triage record and a verification log
+rejection, whatever was being written — a long progress update was denied and told to become a
+defect report. A progress update, a triage record and a verification log
 are all legitimate comment bodies, and the hook cannot tell which it is holding. So the verdict is
 now the count and the cap, which is never wrong, and shape advice comes from a table keyed
 `<tracker>.<class>` that leaves the comment and summary classes empty. Every key carries the class
@@ -474,9 +471,9 @@ path by which Jira prose reaches either binary, and it sends the body through
 A Jira create and edit each carry a title and a body, which is why extraction now returns a slice of
 fields rather than the one field a Linear write ever has. Both are checked before anything is
 reported, so a call over on both is denied once carrying both counts instead of making Claude find
-the second on a retry. The summary has its own budget at 20 words, measured rather than chosen:
-across 100 consecutively filed issues, length ran p50 11, p90 16, max 28, and a cap at the p90 would
-have denied six of that hundred, four of which read as correctly sized. Its denial reason is its own
+the second on a retry. The summary has its own budget at 20 words, set from the observed spread
+of summary lengths: a cap at the 90th percentile would deny titles that read as correctly sized.
+Its denial reason is its own
 too — the count and the cap, nothing else. Told to fill the four-slot body template, Claude puts
 markdown headers in a Jira title.
 

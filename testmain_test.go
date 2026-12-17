@@ -12,8 +12,8 @@ import (
 // It also clears the budget and template variables. These are meant to be set in the hook's
 // environment — a Claude Code `env` block reaches every tool subprocess, this test binary included
 // — so a suite that reads them ambiently asserts against whatever the machine happens to be
-// configured for. Found live: an operator's 300/160 in settings.json turned four assertions about
-// the compiled defaults red on a clean checkout.
+// configured for: a budget override in settings.json turns assertions about the compiled
+// defaults red on a clean checkout.
 func TestMain(m *testing.M) {
 	for _, v := range []string{
 		"TICKETVOICE_MAX_WORDS", "TICKETVOICE_MAX_ISSUE_WORDS", "TICKETVOICE_MAX_COMMENT_WORDS",

@@ -3,8 +3,8 @@
 // The hook printed one four-slot defect-report template on every denial, whatever was being written.
 // That is an assertion about genre it has no way to justify: a progress update, a triage record and
 // a verification log are all legitimate comment bodies, and told to fill four defect slots, Claude
-// restructures them into something nobody asked for. Measured on 2026-08-31: a 1,246-word SRE
-// progress update denied and instructed to become a defect report.
+// restructures them into something nobody asked for: a long progress update was denied and
+// instructed to become a defect report.
 //
 // So the verdict states the count and the cap, which is never wrong, and shape advice prints only
 // where a template is configured for that vendor and kind. The built-in table deliberately leaves
@@ -55,9 +55,8 @@ SHAs and file:line carry the detail; do not narrate what the reader can open.`
 // Method strips the MCP server segment off a hook tool name, so "mcp__atlassian__editJiraIssue"
 // and "mcp__claude_ai_Atlassian_Rovo__editJiraIssue" both read as "editJiraIssue". The server
 // segment is whatever the user named it in `claude mcp add`, or whatever the claude.ai connector
-// is called this month — measured on 2026-09-08, the Atlassian connector surfaced as
-// `claude_ai_Atlassian_Rovo`, and a hook keyed on `mcp__atlassian__` let every Jira write through
-// unchecked. The method name is the one part the MCP server itself controls, so it is the only
+// is called this month — the Atlassian connector surfaces as `claude_ai_Atlassian_Rovo`, and a
+// hook keyed on `mcp__atlassian__` lets every Jira write through unchecked. The method name is the one part the MCP server itself controls, so it is the only
 // stable thing to key on. A name with no MCP prefix (Bash, github) comes back as is.
 func Method(tool string) string {
 	rest, ok := strings.CutPrefix(tool, "mcp__")
@@ -79,7 +78,7 @@ var (
 	jiraMethods = map[string]bool{
 		"createJiraIssue": true, "editJiraIssue": true,
 		"addCommentToJiraIssue": true, "addWorklogToJiraIssue": true,
-		// Rovo's names since 2026-11-02. The old pair stays for the per-project `atlassian` server,
+		// Rovo's names. The old pair stays for the per-project `atlassian` server,
 		// whose current names are unconfirmed. The worklog one only reaches the hook through
 		// executeWrite; see unwrapExecuteWrite in main.go.
 		"addOrEditJiraIssueComment": true, "addOrEditJiraIssueWorklog": true,
@@ -104,8 +103,8 @@ func Vendor(tool string) string {
 // Operation is what a call does to something that already exists, where the tool name says so.
 // Derived from the tool rather than passed in, because the tool name is where the fact lives.
 //
-// Measured on 2026-09-01: a description-only editJiraIssue against an Epic resolved straight to the
-// four-slot defect template, having neither of the two signals the keying was built around. Linear's
+// A description-only editJiraIssue against an Epic resolved straight to the four-slot defect
+// template, having neither of the two signals the keying was built around. Linear's
 // patch-based save_issue is the same shape of operation but its tool name does not distinguish one
 // from a full-content write, so it is not keyed here.
 func Operation(tool string) string {
@@ -192,17 +191,17 @@ func parseTemplates(s string) map[string]string {
 //
 // subtype is the tracker's own name for what is being written, where the call states one: Jira's
 // `issueTypeName`, so an Epic and a Bug can be told different things. labels are the call's labels,
-// keyed "label:<label>" ahead of the subtype because a label is the finer signal — a `wayfinder:map`
+// keyed "label:<label>" ahead of the subtype because a label is the finer signal — a `roadmap:map`
 // Epic and a plain Epic are different documents, and the type alone cannot say so.
 //
 // Neither is the hook guessing at genre. Both are fields the caller filled in before the hook ran,
 // which is the whole reason they are usable: the one mechanism that could reach a genre the call
 // does not state is TICKETVOICE_TEMPLATE, and that is session-wide, so in practice it reaches
-// nothing. Measured on 2026-09-01, an Epic holding a project map was denied and instructed to fill
-// four defect-report slots, which is what a class-only key cannot distinguish.
+// nothing. An Epic holding a project map would be instructed to fill four defect-report
+// slots, which is what a class-only key cannot distinguish.
 //
-// Labels are matched verbatim apart from case, so a Jira label of `wayfinder:map` is the section
-// `[jira.label:wayfinder:map.issue]`. Keys are constructed and looked up whole, never parsed, so a
+// Labels are matched verbatim apart from case, so a Jira label of `roadmap:map` is the section
+// `[jira.label:roadmap:map.issue]`. Keys are constructed and looked up whole, never parsed, so a
 // label carrying the separator is unambiguous rather than merely tolerated.
 //
 // "op:<operation>" sits below both, above the bare class: what the call does to an existing thing

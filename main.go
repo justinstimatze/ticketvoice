@@ -121,7 +121,7 @@ func canonicalTool(tool string) string {
 }
 
 // unwrapExecuteWrite turns a Rovo executeWrite call into the direct call it stands for, so the Jira
-// path below never has to know about the wrapper. Since 2026-11-02 Rovo exposes only a few primary
+// path below never has to know about the wrapper. Rovo exposes only a few primary
 // tools and routes the rest through `executeWrite {name, cloudId, inputs}`, and the worklog tool is
 // one of the rest. The returned tool keeps the caller's server segment, `mcp__<server>__<name>`,
 // so a denial names the operation rather than the wrapper.
@@ -226,7 +226,7 @@ type jiraInput struct {
 	Fields  json.RawMessage `json:"fields"`
 	// AdditionalFields is where the Atlassian MCP puts everything without its own parameter, labels
 	// among them; an edit puts the same thing under Fields. Labels key shape advice, so a
-	// `wayfinder:map` Epic can be told something a plain Epic is not.
+	// `roadmap:map` Epic can be told something a plain Epic is not.
 	AdditionalFields json.RawMessage `json:"additional_fields"`
 }
 
