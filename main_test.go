@@ -230,6 +230,31 @@ func TestGhWriteProseReadsBodyFile(t *testing.T) {
 	}
 }
 
+// With two body files the hook must score the one that gets posted. takeBodyFile in cmd/gh-write
+// keeps the last, as gh does; the hook used to read the first and so scored a file never sent.
+func TestGhWriteProseTakesLastBodyFile(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{"a.md": "first body", "b.md": "second body"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, command := range []string{
+		"gh-write issue comment 7 -F a.md --body-file b.md",
+		"gh-write issue comment 7 --body-file a.md --body-file b.md",
+		"gh-write issue comment 7 -F a.md -F b.md --repo o/r",
+		"gh-write issue comment 7 --body-file=a.md --body-file=b.md",
+		"gh-write issue comment 7 --repo o/r -F a.md --body-file=b.md",
+	} {
+		if text, _, _, ok := ghWriteProse(command, dir); !ok || text != "second body" {
+			t.Errorf("%q: want the last file (%q), got (%q, %v)", command, "second body", text, ok)
+		}
+	}
+	if text, _, _, ok := ghWriteProse("gh-write issue comment 7 -F b.md -F a.md", dir); !ok || text != "first body" {
+		t.Errorf("reversed order: want %q, got (%q, %v)", "first body", text, ok)
+	}
+}
+
 // The --body rejection is gh-write's job (cmd/gh-write); this only has to confirm that a
 // Bash command carrying one instead of a heredoc is *ignored*, not misread as an empty body that
 // would pass every budget silently.

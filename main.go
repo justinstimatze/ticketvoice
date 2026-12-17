@@ -492,16 +492,23 @@ func ghWriteProse(command, cwd string) (text, kind string, budget int, ok bool) 
 var bodyFileFlag = regexp.MustCompile(`(?:^|\s)(?:--body-file(?:=|[ \t]+)|-F[ \t]+)([A-Za-z0-9/._-]+)(?:\s|$)`)
 
 // findBodyFile looks for gh-write's --body-file flag in a gh-write invocation's tail. It only
-// looks at the invocation's own line: a later line is a different command.
+// looks at the invocation's own line: a later line is a different command. When the flag repeats
+// the last one wins, as it does in gh and in gh-write's own takeBodyFile, so the hook scores the
+// file gh-write will actually post.
 func findBodyFile(rest string) (path string, ok bool) {
 	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
 		rest = rest[:nl]
 	}
-	m := bodyFileFlag.FindStringSubmatch(rest)
-	if m == nil {
-		return "", false
+	for {
+		m := bodyFileFlag.FindStringSubmatchIndex(rest)
+		if m == nil {
+			return path, ok
+		}
+		path, ok = rest[m[2]:m[3]], true
+		// Resume at the end of the path, not the match: the match consumes the whitespace the next
+		// flag needs in front of it.
+		rest = rest[m[3]:]
 	}
-	return m[1], true
 }
 
 // extractProse dispatches on the calling tool, one tracker per branch: Linear's MCP tools carry a

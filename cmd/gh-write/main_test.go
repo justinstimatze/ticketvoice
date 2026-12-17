@@ -172,6 +172,21 @@ func TestRunReadsBodyFile(t *testing.T) {
 	}
 }
 
+// A repeated body flag keeps the last. The hook's findBodyFile must agree (see
+// TestGhWriteProseTakesLastBodyFile in the root package).
+func TestTakeBodyFileKeepsTheLast(t *testing.T) {
+	for _, args := range [][]string{
+		{"pr", "create", "-F", "a.md", "--body-file", "b.md"},
+		{"pr", "create", "--body-file=a.md", "--body-file", "b.md"},
+		{"pr", "create", "--body-file", "a.md", "-F", "b.md", "--title", "T"},
+	} {
+		_, path, usage := takeBodyFile(args)
+		if usage != "" || path != "b.md" {
+			t.Errorf("%v: want b.md, got %q (%q)", args, path, usage)
+		}
+	}
+}
+
 // The gate runs on a --body-file body the same as on stdin.
 func TestRunGatesBodyFile(t *testing.T) {
 	noSiblings(t)
