@@ -714,6 +714,11 @@ func taggedInput(tool string, raw json.RawMessage, kind string) json.RawMessage 
 	if json.Unmarshal(raw, &obj) != nil {
 		return nil
 	}
+	// With contentFormat "adf" a string body is a serialized ADF document, and a prefix in front
+	// of it would corrupt the JSON; there is no correct place to put a tag in the node tree.
+	if strings.EqualFold(jsonString(obj["contentFormat"]), "adf") {
+		return nil
+	}
 
 	switch len(path) {
 	case 1:

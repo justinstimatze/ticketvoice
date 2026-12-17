@@ -1348,3 +1348,49 @@ func TestRunHookExecuteWriteInputsStringifiedOrMissing(t *testing.T) {
 		}
 	}
 }
+
+// With contentFormat "adf" the body may be an ADF document sent as a JSON string; prefixing it
+// would corrupt the document, so nothing is tagged. The same body in Markdown is tagged.
+func TestRunHookDoesNotTagAdfContentFormat(t *testing.T) {
+	clean(t)
+	adf := `{\"type\":\"doc\",\"version\":1,\"content\":[]}\n\nImpact: none - test fixture.`
+	for _, tc := range []struct{ name, tool, input string }{
+		{"create description", "createJiraIssue", `"projectKey":"RE","description":"` + adf + `"`},
+		{"edit description", "editJiraIssue", `"issueIdOrKey":"RE-1","fields":{"description":"` + adf + `"}`},
+		{"comment", "addCommentToJiraIssue", `"issueIdOrKey":"RE-1","commentBody":"` + adf + `"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := func(format string) []byte {
+				return []byte(`{"tool_name":"mcp__atlassian__` + tc.tool + `","tool_input":{"cloudId":"c",` +
+					tc.input + `,"contentFormat":"` + format + `"}}`)
+			}
+			for _, format := range []string{"adf", "ADF"} {
+				if out := runHookWithInput(raw(format)); out != nil && out.HookSpecificOutput.UpdatedInput != nil {
+					t.Fatalf("contentFormat %q: must not tag, got %s", format, out.HookSpecificOutput.UpdatedInput)
+				}
+			}
+			if json.Unmarshal(raw("markdown"), new(any)) != nil {
+				t.Fatal("fixture is not valid JSON")
+			}
+			if got := taggedInput("mcp__atlassian__"+tc.tool, extractToolInput(t, raw("markdown")), kindFor(tc.tool)); got == nil {
+				t.Fatal("control: the same body in markdown must be tagged")
+			}
+		})
+	}
+}
+
+func extractToolInput(t *testing.T, hook []byte) json.RawMessage {
+	t.Helper()
+	var in hookInput
+	if err := json.Unmarshal(hook, &in); err != nil {
+		t.Fatal(err)
+	}
+	return in.ToolInput
+}
+
+func kindFor(tool string) string {
+	if tool == "addCommentToJiraIssue" {
+		return "comment"
+	}
+	return "issue description"
+}
