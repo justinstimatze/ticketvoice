@@ -146,7 +146,21 @@ func unwrapExecuteWrite(tool string, raw json.RawMessage) (string, json.RawMessa
 	if budgetgate.Vendor(inner) != "jira" {
 		return tool, raw, false
 	}
-	return inner, w.Inputs, true
+	return inner, executeWriteInputs(w.Inputs), true
+}
+
+// executeWriteInputs normalises the wrapper's `inputs` to a JSON object. A connector may send it
+// as a string holding the object, and a malformed call may omit it or send null; the last two
+// become an empty object, which carries no prose and so passes untouched.
+func executeWriteInputs(raw json.RawMessage) json.RawMessage {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		raw = json.RawMessage(s)
+	}
+	if jsonMap(raw) == nil {
+		return json.RawMessage(`{}`)
+	}
+	return raw
 }
 
 // rewrapExecuteWrite puts a tagged `inputs` back into the original executeWrite object. Claude
@@ -156,6 +170,15 @@ func rewrapExecuteWrite(outer, inputs json.RawMessage) json.RawMessage {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(outer, &obj) != nil {
 		return nil
+	}
+	// A stringified `inputs` goes back as a string, the form the caller sent.
+	var was string
+	if json.Unmarshal(obj["inputs"], &was) == nil {
+		str, err := json.Marshal(string(inputs))
+		if err != nil {
+			return nil
+		}
+		inputs = str
 	}
 	obj["inputs"] = inputs
 	out, err := json.Marshal(obj)
@@ -194,24 +217,35 @@ type jiraInput struct {
 	// shape advice (budgetgate.Advice) so a project map is not told to become a defect report, and
 	// it is the one genre signal in the payload that is stated rather than inferred. Only a create
 	// carries it; an edit would need the issue fetched, which a PreToolUse hook will not do.
-	IssueTypeName string          `json:"issueTypeName"`
+	IssueTypeName json.RawMessage `json:"issueTypeName"`
 	Summary       json.RawMessage `json:"summary"`
 	Description   json.RawMessage `json:"description"`
 	CommentBody   json.RawMessage `json:"commentBody"`
 	// Comment is addOrEditJiraIssueWorklog's body field; every other Jira write uses commentBody.
-	Comment json.RawMessage            `json:"comment"`
-	Fields  map[string]json.RawMessage `json:"fields"`
+	Comment json.RawMessage `json:"comment"`
+	Fields  json.RawMessage `json:"fields"`
 	// AdditionalFields is where the Atlassian MCP puts everything without its own parameter, labels
 	// among them; an edit puts the same thing under Fields. Labels key shape advice, so a
 	// `wayfinder:map` Epic can be told something a plain Epic is not.
-	AdditionalFields map[string]json.RawMessage `json:"additional_fields"`
+	AdditionalFields json.RawMessage `json:"additional_fields"`
+}
+
+// jsonMap reads an object-typed field leniently: anything that is not a JSON object yields nil, so
+// one wrong-typed key costs only what that key carried and never fails the whole call's parse,
+// which would leave the summary and body unchecked.
+func jsonMap(raw json.RawMessage) map[string]json.RawMessage {
+	var m map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	return m
 }
 
 // jiraLabels reads the call's labels from wherever this tool put them — `additional_fields` on a
 // create, `fields` on an edit. Anything that is not an array of strings yields none, which costs a
 // key in the advice chain and nothing else.
 func jiraLabels(in jiraInput) []string {
-	for _, src := range []map[string]json.RawMessage{in.AdditionalFields, in.Fields} {
+	for _, src := range []map[string]json.RawMessage{jsonMap(in.AdditionalFields), jsonMap(in.Fields)} {
 		raw, ok := src["labels"]
 		if !ok {
 			continue
@@ -308,10 +342,12 @@ func jsonString(raw json.RawMessage) string {
 func jiraProse(tool string, in jiraInput) []proseField {
 	var out []proseField
 	labels := jiraLabels(in)
+	issueType := jsonString(in.IssueTypeName)
+	fields := jsonMap(in.Fields)
 	add := func(text, kind string, budget int) {
 		if text != "" {
 			out = append(out, proseField{
-				Text: text, Kind: kind, Subtype: in.IssueTypeName, Labels: labels, Budget: budget,
+				Text: text, Kind: kind, Subtype: issueType, Labels: labels, Budget: budget,
 			})
 		}
 	}
@@ -320,8 +356,8 @@ func jiraProse(tool string, in jiraInput) []proseField {
 		add(jsonString(in.Summary), "summary", budgetgate.SummaryBudget)
 		add(jsonString(in.Description), "issue description", budgetgate.IssueBudget)
 	case "editJiraIssue":
-		add(jsonString(in.Fields["summary"]), "summary", budgetgate.SummaryBudget)
-		add(jsonString(in.Fields["description"]), "issue description", budgetgate.IssueBudget)
+		add(jsonString(fields["summary"]), "summary", budgetgate.SummaryBudget)
+		add(jsonString(fields["description"]), "issue description", budgetgate.IssueBudget)
 	// An edit (commentId or worklogId set) replaces the whole body, so it is checked like a new post.
 	case "addCommentToJiraIssue", "addOrEditJiraIssueComment":
 		add(jsonString(in.CommentBody), "comment", budgetgate.CommentBudget)

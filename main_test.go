@@ -1266,3 +1266,85 @@ func TestRunHookSkipsLinearTicketCheckForJira(t *testing.T) {
 		t.Fatalf("control: a Linear comment citing a missing ABC-123 must be denied after a lookup, got %+v with %d hits", out, hits.Load())
 	}
 }
+
+// One wrong-typed key must cost only what that key carried. Typed as string and map, issueTypeName,
+// fields and additional_fields each failed the unmarshal for the whole call and left the summary and
+// body unchecked.
+func TestJiraWrongTypedKeysDoNotHideProse(t *testing.T) {
+	for _, tc := range []struct{ name, extra string }{
+		{"issueTypeName a number", `"issueTypeName":5`},
+		{"issueTypeName an object", `"issueTypeName":{"name":"Bug"}`},
+		{"fields a string", `"fields":"nope"`},
+		{"fields an array", `"fields":[1]`},
+		{"additional_fields a string", `"additional_fields":"labels"`},
+		{"additional_fields null", `"additional_fields":null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"cloudId":"c","projectKey":"RE",` + tc.extra + `,"summary":"disk fills","description":"the body"}`
+			got := extractProse("mcp__atlassian__createJiraIssue", json.RawMessage(raw), "")
+			if len(got) != 2 || got[0].Kind != "summary" || got[1].Kind != "issue description" {
+				t.Fatalf("want summary and description, got %+v", got)
+			}
+		})
+	}
+	// An edit whose `fields` is the wrong type has nothing to read and must not panic.
+	if got := extractProse("mcp__atlassian__editJiraIssue", json.RawMessage(`{"issueIdOrKey":"RE-1","fields":"x"}`), ""); len(got) != 0 {
+		t.Fatalf("want nothing, got %+v", got)
+	}
+	// A valid issueTypeName and labels still key the advice.
+	got := extractProse("mcp__atlassian__createJiraIssue",
+		json.RawMessage(`{"issueTypeName":"Epic","additional_fields":{"labels":["a"]},"description":"b"}`), "")
+	if len(got) != 1 || got[0].Subtype != "Epic" || len(got[0].Labels) != 1 {
+		t.Fatalf("well-typed keys must still be read, got %+v", got)
+	}
+}
+
+func TestRunHookDeniesOverBudgetJiraDespiteWrongTypedKey(t *testing.T) {
+	clean(t)
+	raw := []byte(`{"tool_name":"mcp__atlassian__createJiraIssue","tool_input":{"cloudId":"c","projectKey":"RE",` +
+		`"issueTypeName":7,"summary":"` + words(30) + `","description":"short"}}`)
+	out := runHookWithInput(raw)
+	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
+		t.Fatalf("want deny, got %+v", out)
+	}
+}
+
+// executeWrite's `inputs` may arrive as a string holding the object, or not at all.
+func TestRunHookExecuteWriteInputsStringifiedOrMissing(t *testing.T) {
+	clean(t)
+	call := func(inputs string) *hookOutput {
+		return runHookWithInput([]byte(`{"tool_name":"mcp__claude_ai_Atlassian_Rovo__executeWrite","tool_input":{` +
+			`"name":"addOrEditJiraIssueWorklog","cloudId":"c"` + inputs + `}}`))
+	}
+	str := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+	over := `{"issueIdOrKey":"RE-1","timeSpent":"1h","comment":"` + words(200) + `"}`
+	if out := call(`,"inputs":` + str(over)); out == nil || out.HookSpecificOutput.PermissionDecision != "deny" {
+		t.Fatalf("stringified inputs, over budget: want deny, got %+v", out)
+	}
+
+	ok := `{"issueIdOrKey":"RE-1","timeSpent":"1h","comment":"Fixed the flaky test."}`
+	out := call(`,"inputs":` + str(ok))
+	if out == nil || out.HookSpecificOutput.UpdatedInput == nil {
+		t.Fatalf("stringified inputs: want a tagged updatedInput, got %+v", out)
+	}
+	var got struct {
+		Name   string `json:"name"`
+		Inputs string `json:"inputs"`
+	}
+	if err := json.Unmarshal(out.HookSpecificOutput.UpdatedInput, &got); err != nil {
+		t.Fatalf("inputs must go back as the string it came as: %v", err)
+	}
+	var inner struct {
+		Comment string `json:"comment"`
+	}
+	if err := json.Unmarshal([]byte(got.Inputs), &inner); err != nil || !strings.HasPrefix(inner.Comment, agentTagRune) || got.Name == "" {
+		t.Fatalf("tag must land inside the stringified inputs, got %+v (%v)", got, err)
+	}
+
+	for _, missing := range []string{``, `,"inputs":null`, `,"inputs":""`, `,"inputs":"not json"`, `,"inputs":[1]`} {
+		if out := call(missing); out != nil {
+			t.Fatalf("inputs %q carries no prose: want no output, got %+v", missing, out)
+		}
+	}
+}
