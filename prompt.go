@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"os/exec"
@@ -43,7 +44,7 @@ func gitBranch(cwd string) string {
 	return b
 }
 
-var parentRe = regexp.MustCompile(`"parent"\s*:\s*\{[^{}]*?"identifier"\s*:\s*"([A-Za-z]+-\d+)"`)
+var parentRe = regexp.MustCompile(`"parent"\s*:\s*\{[^{}]*?"(?:identifier|key)"\s*:\s*"([A-Za-z]+-\d+)"`)
 
 // resultText flattens a tool_result's content to text.
 func resultText(raw json.RawMessage) string {
@@ -71,11 +72,23 @@ func parentOf(text string) (parent string, hasPlan bool) {
 			s := strings.TrimSpace(string(pp))
 			hasPlan = s != "" && s != "null" && s != `""` && s != "{}"
 		}
+		// Linear puts the parent at the top level under `identifier`; a getJiraIssue result is
+		// Jira's issue shape, which nests it at `fields.parent` under `key`.
+		raw := m["parent"]
+		if raw == nil {
+			var f struct {
+				Parent json.RawMessage `json:"parent"`
+			}
+			if json.Unmarshal(m["fields"], &f) == nil {
+				raw = f.Parent
+			}
+		}
 		var p struct {
 			Identifier string `json:"identifier"`
+			Key        string `json:"key"`
 		}
-		if json.Unmarshal(m["parent"], &p) == nil {
-			parent = strings.ToUpper(p.Identifier)
+		if json.Unmarshal(raw, &p) == nil {
+			parent = strings.ToUpper(cmp.Or(p.Identifier, p.Key))
 		}
 		return parent, hasPlan
 	}
@@ -105,7 +118,7 @@ func promptNudge(transcriptPath, ticket string) string {
 		for _, b := range bs {
 			switch {
 			case e.Type == "assistant" && b.Type == "tool_use":
-				if field, ok := fullReadTools[b.Name]; ok {
+				if field, ok := fullReadField(b.Name); ok {
 					var in map[string]any
 					if json.Unmarshal(b.Input, &in) == nil {
 						if v, ok := in[field].(string); ok {
@@ -129,11 +142,11 @@ func promptNudge(transcriptPath, ticket string) string {
 	}
 	if !read[ticket] {
 		return "This branch's ticket " + ticket + " has not been read in full since the last compaction. " +
-			"Read it with linear-strict get_issue before answering about its design or status."
+			"Read it with linear-strict get_issue (getJiraIssue for a Jira key) before answering about its design or status."
 	}
 	if parent != "" && !planRead && !read[parent] {
 		return "This branch's ticket " + ticket + " was read, but its parent " + parent + " has not been read in full " +
-			"since the last compaction. Read " + parent + " with linear-strict get_issue before answering about the design or status."
+			"since the last compaction. Read " + parent + " with linear-strict get_issue (getJiraIssue for a Jira key) before answering about the design or status."
 	}
 	return ""
 }

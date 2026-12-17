@@ -13,6 +13,22 @@ import (
 	"github.com/justinstimatze/ticketvoice/internal/budgetgate"
 )
 
+// TestMain clears the budget and template variables for the whole package. These are meant to be
+// set in the hook's environment — a Claude Code `env` block reaches every tool subprocess, this
+// test binary included — so a suite that reads them ambiently asserts against whatever the machine
+// happens to be configured for: a budget override in settings.json turns assertions about the
+// compiled defaults red on a clean checkout.
+func TestMain(m *testing.M) {
+	for _, v := range []string{
+		"TICKETVOICE_MAX_WORDS", "TICKETVOICE_MAX_ISSUE_WORDS", "TICKETVOICE_MAX_COMMENT_WORDS",
+		"TICKETVOICE_MAX_SUMMARY_WORDS", "TICKETVOICE_TEMPLATE", "TICKETVOICE_TEMPLATE_FILE",
+		"TICKETVOICE_NO_AGENT_TAG",
+	} {
+		_ = os.Unsetenv(v)
+	}
+	os.Exit(m.Run())
+}
+
 // noSiblings points cope/basanite at a path that can't exist, so gateBody fails open and every
 // test not specifically exercising the gate isn't at the mercy of whatever's on this machine's
 // PATH.
@@ -72,10 +88,10 @@ func TestRunRejectsUnsupportedVerb(t *testing.T) {
 	}
 }
 
-// The whole point of gh-write is that a body never reaches it as a flag — see the package
-// doc. --body, -b, --body-file, -F and their --flag=value forms must all be refused.
+// An inline body is shell-quoted text the hook can't read back out of the command — see the
+// package doc. --body, -b and --body= must all be refused.
 func TestRunRejectsBodyFlags(t *testing.T) {
-	for _, flag := range []string{"--body", "-b", "--body-file", "-F", "--body=hi", "--body-file=notes.md"} {
+	for _, flag := range []string{"--body", "-b", "--body=hi"} {
 		t.Run(flag, func(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run([]string{"issue", "create", "--title", "T", flag, "x"}, strings.NewReader(""), &out, &errb)
@@ -126,6 +142,85 @@ func TestRunForwardsFlagsAndStdinToGh(t *testing.T) {
 	}
 	if !strings.Contains(got, "STDIN:"+budgetgate.AgentTag+"body text here") {
 		t.Fatalf("gh-write did not tag and forward stdin: %q", got)
+	}
+}
+
+// gh-write takes --body-file itself: the file's bytes go to gh on stdin, the path does not.
+func TestRunReadsBodyFile(t *testing.T) {
+	noSiblings(t)
+	fakeGhOnPath(t)
+	path := filepath.Join(t.TempDir(), "body.md")
+	if err := os.WriteFile(path, []byte("from a file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"pr", "create", "--title", "T", "--body-file", path},
+		{"pr", "create", "--body-file=" + path, "--title", "T"},
+		{"pr", "create", "-F", path, "--title", "T"},
+	} {
+		var out, errb bytes.Buffer
+		if code := run(args, strings.NewReader("ignored stdin"), &out, &errb); code != 0 {
+			t.Fatalf("%v: want exit 0, got %d stderr=%q", args, code, errb.String())
+		}
+		got := out.String()
+		if !strings.Contains(got, "ARGS:pr create --title T --body-file -\n") || strings.Contains(got, path) {
+			t.Fatalf("%v: the path must not reach gh: %q", args, got)
+		}
+		if !strings.Contains(got, "STDIN:"+budgetgate.AgentTag+"from a file") {
+			t.Fatalf("%v: want the file's bytes on gh's stdin: %q", args, got)
+		}
+	}
+}
+
+// A repeated body flag keeps the last. The hook's findBodyFile must agree (see
+// TestGhWriteProseTakesLastBodyFile in the root package).
+func TestTakeBodyFileKeepsTheLast(t *testing.T) {
+	for _, args := range [][]string{
+		{"pr", "create", "-F", "a.md", "--body-file", "b.md"},
+		{"pr", "create", "--body-file=a.md", "--body-file", "b.md"},
+		{"pr", "create", "--body-file", "a.md", "-F", "b.md", "--title", "T"},
+	} {
+		_, path, usage := takeBodyFile(args)
+		if usage != "" || path != "b.md" {
+			t.Errorf("%v: want b.md, got %q (%q)", args, path, usage)
+		}
+	}
+}
+
+// The gate runs on a --body-file body the same as on stdin.
+func TestRunGatesBodyFile(t *testing.T) {
+	noSiblings(t)
+	fakeGhOnPath(t)
+	path := filepath.Join(t.TempDir(), "body.md")
+	if err := os.WriteFile(path, []byte(words(budgetgate.IssueBudget+1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"issue", "create", "--title", "T", "--body-file", path}, strings.NewReader(""), &out, &errb); code != 1 || strings.Contains(out.String(), "ARGS:") {
+		t.Fatalf("want exit 1 with gh never called, got code=%d out=%q", code, out.String())
+	}
+}
+
+// `--body-file -` is stdin, as on gh.
+func TestRunBodyFileDashReadsStdin(t *testing.T) {
+	noSiblings(t)
+	fakeGhOnPath(t)
+	var out, errb bytes.Buffer
+	if code := run([]string{"pr", "comment", "3", "--body-file", "-"}, strings.NewReader("on stdin"), &out, &errb); code != 0 {
+		t.Fatalf("want exit 0, got %d stderr=%q", code, errb.String())
+	}
+	if got := out.String(); !strings.Contains(got, "ARGS:pr comment 3 --body-file -\n") || !strings.Contains(got, "STDIN:"+budgetgate.AgentTag+"on stdin") {
+		t.Fatalf("want stdin forwarded once: %q", got)
+	}
+}
+
+func TestRunBodyFileErrors(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"issue", "create", "--body-file"}, strings.NewReader(""), &out, &errb); code != 2 {
+		t.Errorf("--body-file with no file: want exit 2, got %d", code)
+	}
+	if code := run([]string{"issue", "create", "--body-file", filepath.Join(t.TempDir(), "nope")}, strings.NewReader(""), &out, &errb); code != 1 {
+		t.Errorf("missing file: want exit 1, got %d", code)
 	}
 }
 
@@ -286,5 +381,47 @@ func TestRunForwardsEditLast(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "ARGS:issue comment 3 --edit-last --body-file -") {
 		t.Fatalf("--edit-last must pass straight through: %q", out.String())
+	}
+}
+
+// A title-only edit reads an empty stdin. Passing `--body-file -` then would blank the description.
+func TestRunEditWithNoBodyLeavesTheBodyAlone(t *testing.T) {
+	noSiblings(t)
+	fakeGhOnPath(t)
+	var out, errb bytes.Buffer
+	if code := run([]string{"pr", "edit", "7", "--title", "New"}, strings.NewReader(""), &out, &errb); code != 0 {
+		t.Fatalf("want exit 0, got %d stderr=%q", code, errb.String())
+	}
+	got := out.String()
+	if !strings.Contains(got, "ARGS:pr edit 7 --title New\n") || strings.Contains(got, "--body-file") {
+		t.Fatalf("a bodyless edit must not pass --body-file: %q", got)
+	}
+	if strings.Contains(got, budgetgate.AgentTag) {
+		t.Fatalf("a bodyless edit must not send the agent tag as a body: %q", got)
+	}
+}
+
+func TestRunPrReplyPostsToTheThread(t *testing.T) {
+	noSiblings(t)
+	fakeGhOnPath(t)
+	var out, errb bytes.Buffer
+	code := run([]string{"pr", "reply", "42", "2918375521", "--repo", "o/r"}, strings.NewReader("fixed"), &out, &errb)
+	if code != 0 {
+		t.Fatalf("want exit 0, got %d stderr=%q", code, errb.String())
+	}
+	got := out.String()
+	if !strings.Contains(got, "ARGS:api -X POST repos/o/r/pulls/42/comments/2918375521/replies -F body=@-") {
+		t.Fatalf("pr reply must POST to the comment's replies endpoint: %q", got)
+	}
+	if !strings.Contains(got, "STDIN:"+budgetgate.AgentTag+"fixed") {
+		t.Fatalf("pr reply must tag and forward stdin: %q", got)
+	}
+}
+
+func TestRunPrReplyNeedsBothIDs(t *testing.T) {
+	var out, errb bytes.Buffer
+	code := run([]string{"pr", "reply", "42"}, strings.NewReader(""), &out, &errb)
+	if code != 2 || !strings.Contains(errb.String(), "usage:") {
+		t.Fatalf("want exit 2 and a usage message, got code=%d stderr=%q", code, errb.String())
 	}
 }

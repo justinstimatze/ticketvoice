@@ -110,7 +110,7 @@ func strictUnits(input map[string]any, field string) []strictUnit {
 // evaluate is the budget half of the judgment: the whole text for prose, each line for lists.
 func (u strictUnit) evaluate() (over bool, reason string) {
 	if !u.rule.lines {
-		return budgetgate.EvaluateWith(u.text, u.label, budgetFor(u.budget), u.rule.guidance)
+		return budgetgate.EvaluateWith(u.text, u.label, budgetgate.BudgetFor(u.budget), u.rule.guidance)
 	}
 	var long []string
 	for _, line := range strings.Split(u.text, "\n") {

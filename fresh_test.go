@@ -12,21 +12,21 @@ import (
 
 // Transcript lines in the shape Claude Code writes them.
 func tUser(text string) string {
-	return `{"type":"user","message":{"role":"user","content":` + jsonString(text) + `}}`
+	return `{"type":"user","message":{"role":"user","content":` + jsonQuote(text) + `}}`
 }
 func tAssistantText(text string) string {
-	return `{"type":"assistant","message":{"content":[{"type":"text","text":` + jsonString(text) + `}]}}`
+	return `{"type":"assistant","message":{"content":[{"type":"text","text":` + jsonQuote(text) + `}]}}`
 }
 func tToolUse(id, name, input string) string {
 	return `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"` + id + `","name":"` + name + `","input":` + input + `}]}}`
 }
 func tToolResult(id, text string) string {
-	return `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","content":[{"type":"text","text":` + jsonString(text) + `}]}]}}`
+	return `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","content":[{"type":"text","text":` + jsonQuote(text) + `}]}]}}`
 }
 
 const tCompact = `{"type":"system","subtype":"compact_boundary"}`
 
-func jsonString(s string) string {
+func jsonQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
@@ -140,5 +140,23 @@ func TestStopBlocksOnAStaleMentionOnceThenLetsTheTurnEnd(t *testing.T) {
 	}
 	if got := run(true); got != "" {
 		t.Fatalf("a turn the hook already held must be allowed to end: %q", got)
+	}
+}
+
+// The Atlassian server name varies by how it was added, so the reads are matched on the method.
+func TestFreshCountsJiraReadsAndCreatesButNotASearch(t *testing.T) {
+	t.Setenv("TICKETVOICE_FRESH_KEYS", "ABC")
+	p := writeTranscript(t,
+		tCompact,
+		tUser("status?"),
+		tToolUse("j1", "mcp__claude_ai_Atlassian_Rovo__getJiraIssue", `{"cloudId":"c","issueIdOrKey":"ABC-1"}`),
+		tToolUse("j2", "mcp__atlassian__searchJiraIssuesUsingJql", `{"jql":"assignee = currentUser()"}`),
+		tToolResult("j2", `{"issues":[{"key":"ABC-2","fields":{"status":{"name":"Done"}}}]}`),
+		tToolUse("j3", "mcp__atlassian__createJiraIssue", `{"projectKey":"ABC","summary":"x"}`),
+		tToolResult("j3", `{"id":"10042","key":"ABC-3","self":"https://x/rest/api/3/issue/10042"}`),
+		tAssistantText("ABC-1 is in review, ABC-2 is done, and I filed ABC-3."),
+	)
+	if got := staleTicketMentions(p); !reflect.DeepEqual(got, []string{"ABC-2"}) {
+		t.Fatalf("got %v, want only the searched ABC-2 stale", got)
 	}
 }
