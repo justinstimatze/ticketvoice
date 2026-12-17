@@ -1221,3 +1221,48 @@ func TestGhWriteIdentityCoversNewVerbs(t *testing.T) {
 		}
 	}
 }
+
+// A Jira key can share a Linear team's prefix. The Linear ticket-id check must neither deny it as
+// a missing Linear ticket nor call Linear at all for a Jira write; the Linear path is the control
+// that shows the same text and the same fake workspace do trip it.
+func TestRunHookSkipsLinearTicketCheckForJira(t *testing.T) {
+	clean(t)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		var body struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if strings.Contains(body.Query, "teams") {
+			_, _ = w.Write([]byte(`{"data":{"teams":{"nodes":[{"key":"ABC"}]}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":null,"errors":[{"message":"Entity not found: Issue","extensions":{"code":"INPUT_ERROR"}}]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("TICKETVOICE_LINEAR_TOKEN", "test-token")
+	t.Setenv("TICKETVOICE_LINEAR_ENDPOINT", srv.URL)
+
+	run := func(raw string) *hookOutput {
+		freshState(t) // a fresh team-key cache each time, so the control cannot ride a cached list
+		return runHookWithInput([]byte(raw))
+	}
+
+	hits.Store(0)
+	out := run(`{"tool_name":"mcp__atlassian__addCommentToJiraIssue","tool_input":{"cloudId":"c",` +
+		`"issueIdOrKey":"ABC-123","commentBody":"Follows up ABC-123 with one point."}}`)
+	if out != nil && out.HookSpecificOutput.PermissionDecision == "deny" {
+		t.Fatalf("a Jira key must not be denied as a missing Linear ticket: %q", out.HookSpecificOutput.PermissionDecisionReason)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("a Jira write made %d call(s) to Linear, want none", n)
+	}
+
+	hits.Store(0)
+	out = run(`{"tool_name":"mcp__linear__save_comment","tool_input":{"issueId":"x",` +
+		`"body":"Follows up ABC-123 with one point."}}`)
+	if out == nil || out.HookSpecificOutput.PermissionDecision != "deny" || hits.Load() == 0 {
+		t.Fatalf("control: a Linear comment citing a missing ABC-123 must be denied after a lookup, got %+v with %d hits", out, hits.Load())
+	}
+}

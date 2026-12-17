@@ -837,6 +837,12 @@ func runHookWithInput(raw []byte) *hookOutput {
 	linear, _ := linearclient.New(in.Cwd) // nil, ok=false when no token is found anywhere — every
 	// caller below already treats a nil client as "skip this check," the same fail-open posture a
 	// missing cope-gate/basanite binary gets.
+	// A Jira key (ABC-123) is not a Linear ticket, but it can share a Linear team's prefix, so the
+	// Linear lookup would deny a real Jira reference as missing and call api.linear.app on every
+	// Jira write. A nil client skips the ticket-id check; file:line and SHA checks still run.
+	if budgetgate.Vendor(in.ToolName) == "jira" {
+		linear = nil
+	}
 
 	// cope, basanite, and citecheck each make their own external call (a subprocess, a subprocess,
 	// and up to a few HTTP/git calls respectively) and used to run one after another — this is the
