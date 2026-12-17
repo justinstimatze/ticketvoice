@@ -43,6 +43,8 @@ func TestKindClass(t *testing.T) {
 		"pr comment":              "comment",
 		"worklog comment":         "comment",
 		"diff review":             "comment",
+		"PR review":               "comment",
+		"PR review comment":       "comment",
 		"issue description":       "issue",
 		"issue description patch": "issue",
 		"PR description":          "issue",

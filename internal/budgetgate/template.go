@@ -115,14 +115,14 @@ func Operation(tool string) string {
 	return ""
 }
 
-// KindClass collapses the per-tool kind labels ("worklog comment", "PR description", "diff review"
-// and the rest) into the three classes that carry a budget and a template. The HasSuffix test on
+// KindClass collapses the per-tool kind labels ("worklog comment", "PR description", "diff review",
+// "PR review" and the rest) into the three classes that carry a budget and a template. The HasSuffix test on
 // "comment" is the same one LinearPayload uses to route a payload, kept in step deliberately.
 func KindClass(kind string) string {
 	switch {
 	case kind == "summary":
 		return "summary"
-	case strings.HasSuffix(kind, "comment"), kind == "diff review":
+	case strings.HasSuffix(kind, "comment"), kind == "diff review", kind == "PR review":
 		return "comment"
 	}
 	return "issue"
