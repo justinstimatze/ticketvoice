@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"testing"
+
+	_ "github.com/justinstimatze/ticketvoice/internal/testutil" // clears GIT_*
 )
 
 // TestMain points attempt state at a throwaway directory for the whole package. Tests that skip
