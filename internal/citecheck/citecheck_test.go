@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/justinstimatze/ticketvoice/internal/linearclient"
+	_ "github.com/justinstimatze/ticketvoice/internal/testutil" // clears GIT_*
 )
 
 // fakeLinear serves TeamKeys from a fixed set and Exists from a real/missing set, mirroring the
