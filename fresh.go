@@ -41,7 +41,18 @@ var fullReadTools = map[string]string{
 	"mcp__linear-strict__get_issue":         "issue",
 	"mcp__linear-official__get_issue":       "id",
 	"mcp__linear-full__linear_getIssueById": "id",
+	// tafereel takes a Linear id as the name of the task imported from it. brief and log print the
+	// task; claim, release and verify change its state and answer with it. evidence and comment
+	// answer with nothing about the task, so they don't count.
+	"mcp__tafereel__tafereel_brief":   "task",
+	"mcp__tafereel__tafereel_log":     "task",
+	"mcp__tafereel__tafereel_claim":   "task",
+	"mcp__tafereel__tafereel_release": "task",
+	"mcp__tafereel__tafereel_verify":  "task",
 }
+
+// tafereelReadRe matches the same reads made with the tafereel command line.
+var tafereelReadRe = regexp.MustCompile(`\btafereel\s+(?:brief|log|claim|release|verify)\b[^;&|\n]*`)
 
 // createTools return the ticket they made, so an id first seen in their result counts as read.
 var createTools = map[string]bool{
@@ -220,6 +231,18 @@ func staleTicketMentions(transcriptPath string) []string {
 						read[id] = true
 					}
 				}
+				if b.Name == "Bash" {
+					var in struct {
+						Command string `json:"command"`
+					}
+					if json.Unmarshal(b.Input, &in) == nil {
+						for _, call := range tafereelReadRe.FindAllString(in.Command, -1) {
+							for _, id := range idRe.FindAllString(call, -1) {
+								read[id] = true
+							}
+						}
+					}
+				}
 				if createTools[b.Name] {
 					pendingCreate[b.ID] = true
 				}
@@ -261,8 +284,8 @@ func staleTicketMentions(transcriptPath string) []string {
 func freshReason(stale []string) string {
 	return fmt.Sprintf("This turn names %s without a full read of %s since the last compaction. "+
 		"Whatever you said about %s came from memory or a summary, which is how parked tickets got "+
-		"reported as red and finished ones as open work. Read each with linear-strict get_issue "+
-		"(parallel calls are fine), or for status run `node web/scripts/ticket-facts.mjs %s`, then "+
+		"reported as red and finished ones as open work. Read each with tafereel_brief if the task is in "+
+		"tafereel, else with linear-strict get_issue (parallel calls are fine), or for status run `node web/scripts/ticket-facts.mjs %s`, then "+
 		"correct anything your reply got wrong before ending the turn.",
 		strings.Join(stale, ", "), plural(len(stale), "it", "them"), plural(len(stale), "it", "them"),
 		strings.Join(stale, " "))

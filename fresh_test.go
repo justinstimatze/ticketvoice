@@ -99,6 +99,23 @@ func TestFreshCountsTicketFactsAndATicketThisTurnCreated(t *testing.T) {
 	}
 }
 
+func TestFreshCountsTafereelReads(t *testing.T) {
+	t.Setenv("TICKETVOICE_FRESH_KEYS", "CUR")
+	p := writeTranscript(t,
+		tCompact,
+		tUser("go"),
+		tToolUse("a", "mcp__tafereel__tafereel_brief", `{"task":"CUR-1"}`),
+		tToolUse("b", "mcp__tafereel__tafereel_verify", `{"task":"CUR-2"}`),
+		tToolUse("c", "Bash", `{"command":"cd x && tafereel brief CUR-3 | head; echo CUR-4"}`),
+		tToolUse("d", "mcp__tafereel__tafereel_evidence", `{"task":"CUR-5","text":"ok"}`),
+		tToolUse("e", "mcp__tafereel__tafereel_search", `{"query":"CUR-6"}`),
+		tAssistantText("CUR-1, CUR-2, CUR-3, CUR-4, CUR-5 and CUR-6 are done."),
+	)
+	if got := staleTicketMentions(p); !reflect.DeepEqual(got, []string{"CUR-4", "CUR-5", "CUR-6"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
 func TestFreshOnlyChecksTextWrittenThisTurn(t *testing.T) {
 	t.Setenv("TICKETVOICE_FRESH_KEYS", "CUR")
 	p := writeTranscript(t,
