@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // AgentTag marks a body as agent-authored even though it's posted under the operator's own
@@ -42,9 +43,16 @@ func AgentTagEnabled() bool {
 // way the technical slots can — 150 left real tickets choosing between the mechanism and the
 // impact. 200 also puts the budget at headerFloor rather than below it, so the two constants agree
 // about when a body is long enough to deserve structure instead of contradicting each other.
+//
+// SummaryBudget covers a title field rather than a body — Jira's `summary`, the one tracker field
+// this gate sees that has no Linear counterpart it forwards (Linear's title is never extracted).
+// 20 is set from the observed spread of Jira summary lengths: a cap at the 90th percentile would
+// deny titles that read as correctly sized, while 20 denies the ones that put a whole finding in the
+// title. The field's own hard ceiling is Jira's 255 characters.
 const (
 	IssueBudget   = 200
 	CommentBudget = 120
+	SummaryBudget = 20
 	// Below this, section headers cost more lines than the structure they buy.
 	headerFloor = 200
 )
@@ -82,6 +90,9 @@ func Classify(object, verb string) (kind string, budget int) {
 	if verb == "review" {
 		return "PR review", CommentBudget
 	}
+	if verb == "reply" {
+		return "PR review comment", CommentBudget
+	}
 	if object == "comment" {
 		return "comment", CommentBudget
 	}
@@ -91,16 +102,10 @@ func Classify(object, verb string) (kind string, budget int) {
 	return "issue description", IssueBudget
 }
 
-const slots = `Four slots, in this order:
-  1. The mechanism, one paragraph — what is broken, and why nothing catches it.
-  2. Evidence it is real — a SHA, a log line, a failing assertion. One sentence.
-  3. What is still exposed — file:line, not a description of the file.
-  4. The fix, as a code block, plus one line on how to prove it can go red.
-SHAs and file:line carry the detail; do not narrate what the reader can open.`
-
-// BudgetFor applies the TICKETVOICE_MAX_WORDS override, shared by every caller of this package.
-func BudgetFor(base int) int {
-	if v := os.Getenv("TICKETVOICE_MAX_WORDS"); v != "" {
+// envWords reads a positive word count from an environment variable, falling back to base. A
+// value that is absent, unparseable, or non-positive leaves the compiled budget in place.
+func envWords(envVar string, base int) int {
+	if v := os.Getenv(envVar); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			return n
 		}
@@ -108,28 +113,176 @@ func BudgetFor(base int) int {
 	return base
 }
 
+// BudgetFor applies the TICKETVOICE_MAX_WORDS override, shared by every caller of this package.
+func BudgetFor(base int) int {
+	return envWords("TICKETVOICE_MAX_WORDS", base)
+}
+
+// SummaryBudgetFor applies TICKETVOICE_MAX_SUMMARY_WORDS. A title and a body are not the same
+// thing to loosen: raising the body budget because a ticket needs room should not silently buy a
+// 40-word title, so the summary carries its own override rather than riding on TICKETVOICE_MAX_WORDS.
+func SummaryBudgetFor() int {
+	return envWords("TICKETVOICE_MAX_SUMMARY_WORDS", SummaryBudget)
+}
+
+// BudgetForKind resolves the budget for one write, most specific override first: the class's own
+// variable, then TICKETVOICE_MAX_WORDS, then the compiled default.
+//
+// One knob for every class cannot express the shape of the problem: descriptions and comments grow
+// by different multiples once agents write them. A single TICKETVOICE_MAX_WORDS raised far enough
+// to stop denying descriptions retires the comment check entirely, so each class carries its own
+// variable and the shared one stays the fallback it was.
+func BudgetForKind(kind string, base int) int {
+	switch KindClass(kind) {
+	case "summary":
+		return SummaryBudgetFor()
+	case "comment":
+		return envWords("TICKETVOICE_MAX_COMMENT_WORDS", envWords("TICKETVOICE_MAX_WORDS", base))
+	}
+	return envWords("TICKETVOICE_MAX_ISSUE_WORDS", envWords("TICKETVOICE_MAX_WORDS", base))
+}
+
 // Evaluate is the one check every caller runs through: same budget math, same reason text. over
 // is false and reason is empty when the text is within budget. The reason carries the diagnostic
 // only — what to do about it differs by caller (a hook can deny and let Claude retry; a CLI can
 // only refuse and explain), so that line is each caller's own to append.
 func Evaluate(text, kind string, budget int) (over bool, reason string) {
-	return EvaluateWith(text, kind, budget, slots)
+	return EvaluateWith(text, kind, budget, "")
 }
 
 // EvaluateWith is Evaluate with the advice on what to keep supplied by the caller, for text that
-// is one part of a ticket rather than a whole body or comment (a single description section).
+// is one part of a ticket rather than a whole body or comment (a single description section). A
+// whole body's advice comes from Advice (template.go), which callers append themselves, so
+// Evaluate passes no guidance here.
 func EvaluateWith(text, kind string, budget int, guidance string) (over bool, reason string) {
 	words := ProseWords(text)
 	if words <= budget {
 		return false, ""
 	}
-	reason = fmt.Sprintf("This %s is %d words of prose against a %d-word budget — %d over.\n\n%s",
-		kind, words, budget, words-budget, guidance)
-	if h := HeaderCount(text); h > 0 && words < headerFloor {
-		reason += fmt.Sprintf("\n\nIt also carries %d section header(s) under %d words, which cost two lines each and imply more document than there is.",
-			h, headerFloor)
+	reason = fmt.Sprintf("This %s is %d words of prose against a %d-word budget — %d over.",
+		kind, words, budget, words-budget)
+	if guidance != "" {
+		reason += "\n\n" + guidance
+	}
+	// The header nag is shape advice, so it is scoped the way the templates are (template.go):
+	// telling a 160-word comment to carry fewer sections is the same misfire as handing it the
+	// four-slot defect template.
+	if KindClass(kind) == "issue" {
+		if h := HeaderCount(text); h > 0 && words < headerFloor {
+			reason += fmt.Sprintf("\n\nIt also carries %d section header(s) under %d words, which cost two lines each and imply more document than there is.",
+				h, headerFloor)
+		}
 	}
 	return true, reason
+}
+
+// EvaluateSummary is Evaluate for a title field. The count and the cap, and nothing else: the
+// four-slot template tells the writer to structure a body, and a one-line summary has no slots to
+// fill — told to add sections, Claude would put markdown headers in a Jira title. The header nag
+// is dropped for the same reason.
+func EvaluateSummary(text string, budget int) (over bool, reason string) {
+	words := ProseWords(text)
+	if words <= budget {
+		return false, ""
+	}
+	return true, fmt.Sprintf("This summary is %d words against a %d-word budget — %d over. Say what broke, not what it implies.",
+		words, budget, words-budget)
+}
+
+// A sibling's note is bounded before it goes anywhere near a denial reason: cope repeats a
+// ~250-character rationale once per violation, so a long body with many violations drew a reason
+// that was almost entirely cope's note. Every byte reaches
+// Claude's context on every denial — the same argument that caps the operator template file — and a
+// sibling note is the part that scales with the writing rather than being fixed.
+const (
+	maxSiblingNote = 1 << 10
+	maxSiblingLine = 160
+)
+
+// truncRunes cuts to at most max bytes without splitting a rune. Both notes carry em-dashes, and a
+// byte-offset slice through one produces mojibake in the text Claude is being asked to act on.
+func truncRunes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
+}
+
+// trimNote bounds a note in three passes, in this order because the order is what decides which
+// findings survive.
+//
+// Each line loses its tail first, which keeps the identifier a finding leads with — cope's "[flip]",
+// basanite's flagged word — and sheds the explanation behind it. Then identical lines collapse to
+// one with a count: a rule that fired nine times stated its rationale nine times, and the header
+// already says "flip×9", so the repetition is pure duplication. Only then is the whole note bounded.
+//
+// Capping without the dedup pass inverts the priority: nine identical flip rationales fill the
+// budget and the cap then drops paragraph_uniformity and short_close, the two findings the writer
+// had not already been told about eight times.
+func trimNote(s string) string {
+	var out []string
+	at := map[string]int{} // line -> its index in out
+	extra := map[int]int{} // index in out -> how many repeats were dropped
+	for _, l := range strings.Split(s, "\n") {
+		if len(l) > maxSiblingLine {
+			l = strings.TrimRight(truncRunes(l, maxSiblingLine), " ") + "…"
+		}
+		// Blank lines are structure, not content, so they are never collapsed together.
+		if strings.TrimSpace(l) == "" {
+			out = append(out, l)
+			continue
+		}
+		if i, ok := at[l]; ok {
+			extra[i]++
+			continue
+		}
+		at[l] = len(out)
+		out = append(out, l)
+	}
+	for i, n := range extra {
+		out[i] = fmt.Sprintf("%s ×%d", out[i], n+1)
+	}
+	joined := strings.Join(out, "\n")
+	if len(joined) <= maxSiblingNote {
+		return joined
+	}
+	return strings.TrimRight(truncRunes(joined, maxSiblingNote), " \n") + "\n…note truncated; further findings not shown."
+}
+
+// syntheticTool is the tool_name LinearPayload writes into a bridged payload. It lives next to
+// Relabel so the two cannot drift from LinearPayload's own branch.
+func syntheticTool(kind string) string {
+	if strings.HasSuffix(kind, "comment") {
+		return "mcp__linear__save_comment"
+	}
+	return "mcp__linear__save_issue"
+}
+
+var vendorNames = map[string]string{"jira": "Jira", "linear": "Linear", "github": "GitHub"}
+
+// Relabel corrects the destination a sibling names in its note. Both read the synthetic Linear
+// payload the bridge hands them and echo it back: cope names the tool it was given, basanite says
+// the text is "about to be written to Linear" from a label it derives from the absence of a
+// file_path. Neither is true of a Jira or GitHub write, and Claude reads the note.
+//
+// Naming the real tool in the payload instead is not available: cope-gate -pretool
+// returns no verdict at all for a tool name it does not know — an Atlassian one
+// included — so the bridge is what buys a verdict, and correcting the note afterwards is what makes
+// it honest. The bare-word substitution is coupled to basanite's current label and degrades to a
+// no-op if that wording changes, which is the right failure: a stale rule leaves the note as it was.
+func Relabel(note, tool, kind string) string {
+	vendor := Vendor(tool)
+	if note == "" || vendor == "linear" || vendor == "" {
+		return note
+	}
+	out := strings.ReplaceAll(note, syntheticTool(kind), tool)
+	if name := vendorNames[vendor]; name != "" {
+		out = strings.ReplaceAll(out, "Linear", name)
+	}
+	return out
 }
 
 // Judgment is what a sibling scorer found. Flagged false and Note "" both mean "nothing to add" —
@@ -177,7 +330,7 @@ func judgeSibling(bin string, args []string, rawStdin []byte) Judgment {
 		return Judgment{}
 	}
 	note := strings.TrimSpace(resp.HookSpecificOutput.AdditionalContext)
-	return Judgment{Flagged: note != "", Note: note}
+	return Judgment{Flagged: note != "", Note: trimNote(note)}
 }
 
 // JudgeCope calls cope-gate -pretool. It writes no session state (pretool.go: "Per-write feedback

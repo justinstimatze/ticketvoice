@@ -5,13 +5,13 @@
 A Claude Code `PreToolUse` hook that gates ticket prose through
 [cope](https://github.com/justinstimatze/cope) (voicing and structure) and
 [basanite](https://github.com/justinstimatze/basanite) (vocabulary tics) before it posts. Behind
-both sits a word budget — 150 words for an issue or PR description, 120 for a comment, fenced code
-excluded — as a narrower backstop: neither cope nor basanite is built to score sheer length,
-independent of register or vocabulary. Any of the checks flagging a body returns
+both sits a word budget — 200 words for an issue or PR description, 120 for a comment, 20 for a Jira
+summary, fenced code excluded — as a narrower backstop: neither cope nor basanite is built to score
+sheer length, independent of register or vocabulary. Any of the checks flagging a body returns
 `permissionDecision: "deny"` — the reason goes to Claude, not a human, so it rewrites and retries on
 its own instead of paging anyone. ticketvoice never writes the fix itself: see
-[No rewrites](#no-rewrites). No prompt when a body clears every check — on Linear it still tags the body as
-agent-authored before letting it through; see [Agent tag](#agent-tag).
+[No rewrites](#no-rewrites). No prompt when a body clears every check — on Linear and Jira it still
+tags the body as agent-authored before letting it through; see [Agent tag](#agent-tag).
 
 Two more checks, both first-party (built here, not delegated to a sibling binary): an issue
 description must state its user-facing impact in plain language — see [Impact
@@ -19,8 +19,10 @@ line](#impact-line) — and any ticket-id, file:line, or commit SHA a ticket cit
 against Linear, the local filesystem, and the local git repo, not trusted at face value — see
 [Ground-truth citations](#ground-truth-citations).
 
-Covers two surfaces: Linear, via its MCP tools' structured `description`/`body` fields — issues,
-comments, and PR-review-thread ("diff") comments and reviews — and GitHub issues/PRs, via
+Covers three surfaces: Linear, via its MCP tools' structured `description`/`body` fields — issues,
+comments, and PR-review-thread ("diff") comments and reviews; Jira, via the Atlassian MCP's
+`summary`, `description` and `commentBody` — issues, comments and worklog comments, with the title
+budgeted apart from the body; and GitHub issues/PRs, via
 [`gh-write`](#gh-write-github-issues-and-prs) — a thin wrapper this repo also builds, which is the
 only way this hook can see a GitHub body at all (see that section for why a plain
 `gh issue create --body "..."` can't be gated).
@@ -96,7 +98,7 @@ hook process has no memory of its own between calls:
 Being over budget is exempt from all of this: it always denies, at any attempt count, since it's
 meant to be a hard limit, not a register a rewrite can talk its way past.
 
-gh-write's own backstop (below) never gets this: it only ever sees the body on its stdin, never a
+gh-write's own backstop (below) never gets this: it only ever sees the body, never a
 session id, so it has nothing to key a retry sequence on — every gh-write refusal stays attempt 1.
 
 `TICKETVOICE_STATE_DIR` overrides where the attempt state lives; see
@@ -215,20 +217,26 @@ three.
 ```bash
 git clone https://github.com/justinstimatze/ticketvoice
 cd ticketvoice
-make install   # builds ticketvoice and gh-write to $(go env GOPATH)/bin, version from git describe
+make install   # builds ticketvoice and gh-write to $GOBIN, or $(go env GOPATH)/bin, version from git describe
 ```
 
+`make install` follows `go install`: `GOBIN` when set — an environment variable, `go env -w
+GOBIN=...`, or `make install GOBIN=...` — and `GOPATH/bin` otherwise. Pick a directory that is on
+`PATH`. `gh-write` has to be: it is invoked as a bare command in the Bash call the hook is watching,
+so a `gh-write` the shell cannot resolve is a body that reaches `gh` ungated. `ticketvoice` itself
+does not care, since the hook runs it by absolute path.
+
 Then wire `ticketvoice` into `~/.claude/settings.json` as a `PreToolUse` hook on the four Linear
-write tools and on `Bash` (for `gh-write` calls — see below). The path has to be absolute — hooks
-run in whatever environment Claude Code was launched from, which may not have your Go bin
-directory on `PATH`:
+write tools, the four Jira ones, and on `Bash` (for `gh-write` calls — see below). The path has to
+be absolute — hooks run in whatever environment Claude Code was launched from, which may not have
+your Go bin directory on `PATH`:
 
 ```json
 {
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__.*__(save_issue|save_comment|save_diff_comment|submit_diff_review|linear_createIssue|linear_updateIssue|linear_createComment|linear_updateComment)|Bash",
+        "matcher": "mcp__.*__(save_issue|save_comment|save_diff_comment|submit_diff_review|linear_createIssue|linear_updateIssue|linear_createComment|linear_updateComment|createJiraIssue|editJiraIssue|addCommentToJiraIssue|addWorklogToJiraIssue)|Bash",
         "hooks": [
           { "type": "command", "command": "/home/you/go/bin/ticketvoice" }
         ]
@@ -237,6 +245,15 @@ directory on `PATH`:
   }
 }
 ```
+
+Drop whichever tracker you don't use from the matcher. The Jira tools left out are the ones that
+carry no prose — `transitionJiraIssue`, `createIssueLink` and the rest — where the hook would have
+nothing to check.
+
+The `mcp__.*__` prefix matches any server name, which is whatever you called the server in
+`claude mcp add` — or whatever the claude.ai connector calls itself, which for Atlassian is
+currently `claude_ai_Atlassian_Rovo`. The binary keys on the method after the last `__` the same
+way, so any server name reaches the same checks.
 
 Wire `ticketvoice stop` as a `Stop` hook too, so a denied write can't be left behind (see
 [above](#a-denied-write-cant-be-walked-away-from)):
@@ -254,8 +271,8 @@ for the cost.
 
 ## gh-write: GitHub issues and PRs
 
-`gh-write` is a companion binary this repo also builds — `gh issue`/`gh pr`, but the body always
-comes from stdin instead of a `--body`/`--body-file` flag:
+`gh-write` is a companion binary this repo also builds — `gh issue`/`gh pr`, but the body comes
+from stdin or a `--body-file` gh-write reads itself, never an inline `--body`:
 
 ```bash
 gh-write issue create --title "Bug: X" --repo you/repo <<'EOF'
@@ -273,27 +290,38 @@ EOF
 gh-write comment edit 2918375521 --repo you/repo <<'EOF'
 The trimmed comment.
 EOF
+
+gh-write pr reply 42 2918375521 --body-file tmp/reply.md
+
+gh-write pr create --base main --title "Fix X" --body-file tmp/pr-body.md
 ```
 
 `pr review` with no `--approve`, `--comment` or `--request-changes` goes out as `--comment`. `comment
 edit` rewrites one existing issue or PR conversation comment by its id, through `gh api`; to edit
-your own last comment, `gh-write issue comment 42 --edit-last` also works.
+your own last comment, `gh-write issue comment 42 --edit-last` also works. `pr reply <pr>
+<comment-id>` answers a review line comment in its thread; the id must be the thread's first
+comment. An `issue|pr edit` with an empty body (a title or label change) leaves the body alone.
 
 Everything gh-write doesn't recognize (`--repo`, `--label`, `--base`, `--draft`, ...) passes
-straight through to `gh`, unchanged. `--body`, `-b`, `--body-file`, `-F`, and their `=value` forms
-are refused outright, so a body can only arrive on stdin — as a heredoc, a `< file` redirect, or a
-pipe.
+straight through to `gh`, unchanged. `--body`, `-b` and `--body=` are refused outright.
+`--body-file FILE`, `--body-file=FILE` and `-F FILE` are taken by gh-write, not passed to `gh`:
+gh-write reads the file, checks it, and hands `gh` the bytes on stdin. `--body-file -` means stdin,
+as on `gh`. Otherwise the body arrives on stdin — a heredoc, a `< file` redirect, or a pipe.
+
+Prefer `--body-file` from inside Claude Code. Its sandbox exclusion for `gh-write` matches on a bare
+command, and any `<<` or `<` redirect stops it matching: the call then runs sandboxed, where the
+proxy denies `api.github.com`.
 
 Every body gh-write sends is also prefixed with an agent tag — see [Agent tag](#agent-tag).
 
 **A raw `gh` write is denied.** `gh issue|pr create|comment|edit` or `gh pr review` with `--body`,
 `-b`, `--body-file` or `-F`, and `gh api` with a `body=` field, are refused at the hook with the
-`gh-write` command that carries the same body — `gh-write pr comment 1568 < comment.md` for a
-`--body-file`. The flag's presence decides it; the body is never parsed. Only a `gh` in command
+`gh-write` command that carries the same body — `gh-write pr comment 1568 --body-file comment.md`
+for a `--body-file`. The flag's presence decides it; the body is never parsed. Only a `gh` in command
 position counts, so a commit message or heredoc that mentions one is left alone. If `gh-write`
 isn't on `PATH` the hook lets the call through, since there'd be nothing to point at. Not covered:
 `gh release --notes`, `gh gist`, and a `gh` call hidden behind `bash -c`, `eval` or a script file.
-PR review line comments sent through `gh api` are denied with no `gh-write` form to point at yet.
+A `gh api` reply to a PR review line comment is denied and pointed at `gh-write pr reply`.
 
 **Why this exists**, and why it isn't as simple as pointing ticketvoice's matcher at `gh` itself:
 ticketvoice reads a Bash `PreToolUse` call's `tool_input.command` — the same opaque shell string
@@ -308,7 +336,7 @@ gate at all.
 
 gh-write turns that into a much narrower problem: it owns a single, fixed CLI grammar, so the
 only thing ticketvoice has to find is a `gh-write` call in command position followed by a
-heredoc or a `< file` redirect — both literal text, no shell escaping to resolve, extractable
+heredoc, a `--body-file` path or a `< file` redirect — all literal text, no shell escaping to resolve, extractable
 without a tokenizer (`ghWriteProse` in `main.go`). Covers issue and PR create/comment/edit, PR
 reviews and comment edits,
 matching the Linear surface this hook already covers (issues and comments) — not release notes,
@@ -326,9 +354,16 @@ Either way Claude gets the same reason text and no result but "retry shorter," w
 
 ## Configuration
 
-`TICKETVOICE_MAX_WORDS` overrides the length backstop for the current call — issue or comment; it
-has no effect on cope or basanite's own verdicts. Set it in the hook's environment:
-`TICKETVOICE_MAX_WORDS=200`.
+`TICKETVOICE_MAX_ISSUE_WORDS`, `TICKETVOICE_MAX_COMMENT_WORDS` and `TICKETVOICE_MAX_SUMMARY_WORDS`
+override the length backstop per class. `TICKETVOICE_MAX_WORDS` still applies to every class as the
+fallback, and a class variable beats it. None of them touch cope or basanite's own verdicts.
+
+One knob for every class cannot express the problem: descriptions and comments grow by different
+multiples once agents begin filing. A `TICKETVOICE_MAX_WORDS` raised far enough to stop denying
+descriptions retires the comment check entirely.
+
+`TICKETVOICE_TEMPLATE_FILE` and `TICKETVOICE_TEMPLATE` select shape advice — see
+[Shape advice](#shape-advice).
 
 `TICKETVOICE_COPE_GATE` and `TICKETVOICE_BASANITE` point at those binaries if they aren't on `PATH`.
 Missing or unreachable is not an error for either — the call just isn't scored against that sibling's
@@ -364,6 +399,83 @@ that's supposed to be long. A patch-based edit is counted on its inserted text a
 rest of the body alone. Below 200 words, a body with section headers gets an extra line in the
 reason: headers cost two lines each and imply more document than there is.
 
+A Jira summary is counted against its own 20-word budget, set from the observed spread of summary
+lengths: a cap at the 90th percentile would deny titles that read as correctly sized, while 20
+denies the ones that put a whole finding in the title. Its denial reason carries the count and the cap and nothing
+else — the four-slot body template tells a writer to structure a body, and told that about a title,
+Claude puts markdown headers in a Jira summary.
+
+A Jira create and a Jira edit each carry a title and a body under separate budgets, and both are
+checked before anything is reported, so a call over on both is denied once with both counts rather
+than making Claude discover the second on a retry. A body sent as ADF (`contentFormat: "adf"`) is a
+JSON document object rather than a string, and isn't counted: pulling text leaves out of a node tree
+isn't worth it while the MCP's default is Markdown. The summary on the same call is still checked.
+
+## Shape advice
+
+A denial states the count and the cap. Shape advice — what the body should look like — is separate,
+and prints only where a template covers that tracker and class.
+
+It used to print unconditionally, one four-slot defect-report template on every denial whatever was
+being written. That is an assertion about genre the hook has no way to justify: a progress update, a
+triage record and a verification log are all legitimate comment bodies, and a long progress update
+was denied and instructed to become a defect report.
+
+So the built-in table gives the issue class the four-slot template and gives the comment and summary
+classes nothing. An over-long comment is told it is over long, and that is all. Nothing infers
+genre; the one handle on genre is an operator's.
+
+`TICKETVOICE_TEMPLATE_FILE` points at a file of headed sections, at most 4 KiB, since whatever it
+holds reaches Claude's context on every denial:
+
+```
+[jira.comment]
+One finding per comment. Lead with what changed since the last one.
+
+[progress-update]
+State what moved, what is blocked, and what you need. No mechanism recap.
+```
+
+Keys resolve most specific first, and `default.<class>` catches what nothing else does:
+
+```
+[<tracker>.label:<label>.<class>]   a label on the call, tried in the order the call carries them
+[<tracker>.<subtype>.<class>]       Jira's issueTypeName; only a create carries one
+[<tracker>.op:edit.<class>]         an editJiraIssue, whatever it is editing
+[<tracker>.<class>]
+[default.<class>]
+```
+
+An edit gets no advice at all by default. It revises a document that already has a shape, so the
+writer is not composing a defect report, and `editJiraIssue` is also the least-informed call this
+hook sees: its schema carries no `issueTypeName`, and labels ride along only when the caller means
+to write them. A description-only edit of an Epic was handed the four-slot template on exactly that
+basis. What the document is still wins over what is being done to it, so a
+label beats the operation; the operation beats the bare class.
+
+Tracker is `jira`, `linear` or `github`; class is `issue`, `comment` or `summary`. Labels match
+verbatim apart from case, separators included, so a Jira label of `roadmap:map` is the section
+`[jira.label:roadmap:map.issue]` — keys are constructed and looked up whole, never parsed, so a
+label carrying a separator is unambiguous rather than merely tolerated. The `label:` prefix keeps the
+two namespaces apart: a label named `bug` cannot be mistaken for the Bug issue type.
+
+A label sits ahead of the subtype because it is the finer signal — a `roadmap:map` Epic and a plain
+Epic are different documents and the type alone cannot say which. Neither is the hook inferring a
+genre: both are fields the caller filled in before the hook ran, which is exactly what makes them
+usable. An Epic holding a project map would be told to fill four defect slots, which a
+class-only key cannot tell from a bug report. Every key carries a class deliberately: a bare `[jira]`
+catch-all would hand the issue template to a Jira comment, which is the failure above. A section
+declared with no body suppresses the built-in, which is how you ask for the count alone.
+
+`TICKETVOICE_TEMPLATE=<name>` names a section outright, overriding every key above it. An unknown
+name falls through rather than emptying the advice. It is read from the hook's environment, so it
+applies to a whole session and is not a per-write handle — reaching a genre the call does not state
+means stating it, with a label.
+
+A file that is missing or over the cap leaves the built-in table standing and adds one line to the
+next denial saying so — the only abnormal path this tool does not pass over in silence, because an
+operator who set the variable expects it to work.
+
 ## Agent tag
 
 Every issue and comment this hook or gh-write lets through is prefixed with 🤖 by default, since
@@ -381,6 +493,14 @@ the real schema carries that this hook never parses) round-trips untouched, sinc
 replaces the whole object rather than merging into it. A patch (`save_issue` editing an existing
 description) isn't tagged: it's a diff against prose already tagged once, not a fresh post.
 
+Jira works the same way, with two differences. The tag goes on the body and never on the `summary`:
+four characters out of a 20-word budget is real, and a board or list view showing a truncated title
+is the worst place to spend them, while the body is where a reader who has actually opened the ticket
+sees the provenance. And an `editJiraIssue` nests every field it sets under `fields`, so the tag goes
+on `fields.description` — a full description replacement is a fresh post into a field, not a patch,
+and the already-tagged check keeps a second edit from stacking a second marker. A field holding ADF
+rather than a string isn't tagged: there is no correct place to put a prefix in a node tree.
+
 ## Where this sits next to cope and basanite
 
 [cope](https://github.com/justinstimatze/cope) and
@@ -392,6 +512,28 @@ verdict into a gate: it forwards its own stdin to `cope-gate -pretool` and
 budget — so a within-budget ticket carrying a flagged tic gets sent back to Claude the same as an
 over-length one. See [CHANGELOG.md](CHANGELOG.md) for how basanite's dedup state made this need a
 new flag on its side.
+
+What each sibling contributes to a denial is bounded: long lines lose their tails, identical lines
+collapse to one carrying a count, and the whole note is capped at 1 KiB with a marker. All three
+passes exist because the reason reaches Claude's context on every denial. cope restates a rule's
+rationale once per violation, so a long Epic that trips one rule nine times drew a reason made
+almost entirely of cope's note — and capping without the dedup pass kept the nine copies and
+dropped the two findings that had only fired once.
+
+Both siblings also name Linear in a note about a Jira or GitHub write, because the bridge hands them
+a Linear-shaped payload: cope echoes the tool it was given, basanite derives the label from the
+absent `file_path`. Naming the real tool in the payload is not an option — `cope-gate -pretool`
+returns no verdict at all for a tool name it does not know — so the note is corrected on the way out
+instead.
+
+Neither sibling's matcher reaches Jira either, and adding it wouldn't help: basanite reads a flat
+`file_path`/`content`/`new_string`/`body`/`description` input, which has no case for `commentBody`
+and can't reach a level into `fields.description`. So ticketvoice's forward is the *only* path by
+which Jira prose reaches either binary, and rather than the raw stdin it sends the body through
+`budgetgate.LinearPayload` — the same bridge gh-write uses — in a shape both siblings already read.
+The summary isn't forwarded, matching Linear, whose title never is: cope scores paragraph structure,
+which a one-line title standing in for a paragraph would skew. A call carrying only a summary reaches
+neither sibling, and its budget is the whole check.
 
 Neither sibling's own matcher reaches `Bash`, so a GitHub write is never scored through their
 independently-registered hooks the way a Linear call is. It's scored twice over by two other
